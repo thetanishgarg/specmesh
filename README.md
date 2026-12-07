@@ -111,7 +111,8 @@ These are CPU-simulator numbers, not GPU numbers; see the method before quoting 
 | Browser package and demo | tested in Node and headless Chrome against a live server |
 | vLLM integration | engine and draft board tested with a simulated vLLM; the in-vLLM speculator needs a GPU run |
 | MLX and llama.cpp drafters | written against their cache APIs; validate with `tests/test_device_drafters.py` on device |
-| Helm chart, Terraform, Docker images | written; linted in CI (`helm lint`, `terraform validate`, hadolint) |
+| Docker images (CPU server, gateway) | built and smoke-tested in CI |
+| Helm chart, Terraform, vLLM image | linted and validated in CI (`helm lint`, `terraform validate`, hadolint); not yet deployed |
 
 ## Research
 
