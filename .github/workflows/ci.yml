@@ -1,0 +1,81 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e "python[dev,learn]"
+      - name: Lint
+        run: |
+          cd python
+          ruff check specmesh tests
+          ruff format --check specmesh tests
+          mypy specmesh
+      - name: Test (includes the correctness gate and distribution tests)
+        run: cd python && pytest -q
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: "rustfmt, clippy" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release -p specmesh-gateway
+      - uses: actions/upload-artifact@v4
+        with: { name: gateway, path: target/release/specmesh-gateway }
+
+  interop:
+    needs: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: gateway, path: target/release }
+      - run: chmod +x target/release/specmesh-gateway
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: pip install -e "python[dev]"
+      - name: Python client -> Rust gateway -> Python server
+        run: cd python && pytest -q tests/test_gateway_interop.py
+      - name: TypeScript client -> Python server
+        run: |
+          cd web && npm ci && npm run typecheck && npm test
+        env:
+          SPECMESH_PYTHON: python
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: cd web && npm ci && npm run build
+
+  deploy-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint deploy/helm/specmesh && helm template t deploy/helm/specmesh --set server.replicas=2 > /dev/null
+      - uses: hashicorp/setup-terraform@v3
+      - run: cd deploy/terraform/aws && terraform fmt -check && terraform init -backend=false && terraform validate
+      - uses: hadolint/hadolint-action@v3.1.0
+        with: { dockerfile: deploy/docker/Dockerfile.gateway }
+      - uses: hadolint/hadolint-action@v3.1.0
+        with: { dockerfile: deploy/docker/Dockerfile.server, failure-threshold: error }

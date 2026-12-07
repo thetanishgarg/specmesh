@@ -1,0 +1,7 @@
+SpecMesh {{ .Chart.AppVersion }} is deploying.
+
+Gateway (QUIC udp/{{ .Values.gateway.quicPort }}, WebSocket tcp/{{ .Values.gateway.wsPort }}):
+  kubectl get svc {{ include "specmesh.name" . }}-gateway
+
+Point devices at it:
+  specmesh connect ws://<gateway-address>:{{ .Values.gateway.wsPort }} --drafter <your drafter> --tokenizer {{ .Values.server.model }}

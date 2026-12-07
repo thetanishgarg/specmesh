@@ -1,0 +1,14 @@
+# SpecMesh server, CPU image (toy and Hugging Face backends).
+# For GPU serving with vLLM use Dockerfile.server-vllm.
+FROM python:3.12-slim AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+COPY python/ /app/python/
+COPY proto/ /app/proto/
+RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu "/app/python[server]" \
+ && useradd --create-home --uid 10001 specmesh
+USER specmesh
+EXPOSE 8642
+HEALTHCHECK --interval=15s --timeout=3s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8642/healthz')"
+ENTRYPOINT ["specmesh", "serve"]
+CMD ["--backend", "toy", "--host", "0.0.0.0", "--port", "8642"]

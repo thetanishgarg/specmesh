@@ -1,0 +1,29 @@
+name: nightly
+on:
+  schedule: [{ cron: "17 2 * * *" }]
+  workflow_dispatch:
+
+jobs:
+  benchmark-sim:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -e python
+      - name: Simulated benchmark (toy target, emulated links)
+        run: specmesh bench sim --links wifi,4g,cross-region --users 1,4,16 --out bench.json | tee bench.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ github.run_id }}
+          path: bench.*
+      - run: cat bench.md >> "$GITHUB_STEP_SUMMARY"
+
+  gpu-correctness:
+    # needs a self-hosted runner labelled `gpu` with CUDA and vLLM
+    if: ${{ vars.HAS_GPU_RUNNER == 'true' }}
+    runs-on: [self-hosted, gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -e "python[dev,vllm]"
+      - run: cd python && pytest -q -m "torch or gpu"

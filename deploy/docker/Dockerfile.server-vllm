@@ -1,0 +1,11 @@
+# SpecMesh server on vLLM (CUDA). The vLLM image provides torch + CUDA; installing
+# SpecMesh registers the `specmesh` speculative method through vLLM's plugin entry point.
+ARG VLLM_IMAGE=vllm/vllm-openai:latest
+FROM ${VLLM_IMAGE}
+WORKDIR /app
+COPY python/ /app/python/
+RUN pip install --no-cache-dir "/app/python"
+ENV SPECMESH_BOARD=specmesh-board
+EXPOSE 8642
+ENTRYPOINT ["specmesh", "serve", "--backend", "vllm", "--host", "0.0.0.0", "--port", "8642"]
+CMD ["--model", "Qwen/Qwen3-8B"]

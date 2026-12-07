@@ -1,0 +1,8 @@
+apiVersion: v2
+name: specmesh
+description: SpecMesh - client devices draft, the GPU verifies losslessly. Verification servers plus the edge gateway.
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+home: https://github.com/thetanishgarg/specmesh
+keywords: [llm, inference, speculative-decoding, vllm]

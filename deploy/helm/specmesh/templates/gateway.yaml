@@ -1,0 +1,69 @@
+{{- $name := include "specmesh.name" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-gateway
+  labels: {{- include "specmesh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway }
+  template:
+    metadata:
+      labels: {{- include "specmesh.labels" . | nindent 8 }}
+        app.kubernetes.io/component: gateway
+    spec:
+      containers:
+        - name: gateway
+          image: {{ .Values.gateway.image }}
+          env:
+            - name: SPECMESH_BACKENDS
+              value: {{ $backends := list }}{{ range $i, $e := until (int .Values.server.replicas) }}{{ $backends = append $backends (printf "ws://%s-server-%d.%s-server:%d/smp" $name $i $name (int $.Values.server.port)) }}{{ end }}{{ join "," $backends | quote }}
+            - { name: SPECMESH_QUIC, value: "0.0.0.0:{{ .Values.gateway.quicPort }}" }
+            - { name: SPECMESH_WS, value: "0.0.0.0:{{ .Values.gateway.wsPort }}" }
+            - { name: SPECMESH_HEALTH, value: "0.0.0.0:{{ .Values.gateway.healthPort }}" }
+            {{- if .Values.gateway.tlsSecret }}
+            - { name: SPECMESH_TLS_CERT, value: /tls/tls.crt }
+            - { name: SPECMESH_TLS_KEY, value: /tls/tls.key }
+            {{- end }}
+            {{- if .Values.gateway.keysHashesConfigMap }}
+            - { name: SPECMESH_KEYS_FILE, value: /keys/hashes }
+            {{- end }}
+          ports:
+            - { name: quic, containerPort: {{ .Values.gateway.quicPort }}, protocol: UDP }
+            - { name: ws, containerPort: {{ .Values.gateway.wsPort }}, protocol: TCP }
+            - { name: health, containerPort: {{ .Values.gateway.healthPort }}, protocol: TCP }
+          readinessProbe:
+            tcpSocket: { port: health }
+            periodSeconds: 5
+          resources: {{- toYaml .Values.gateway.resources | nindent 12 }}
+          volumeMounts:
+            {{- if .Values.gateway.tlsSecret }}
+            - { name: tls, mountPath: /tls, readOnly: true }
+            {{- end }}
+            {{- if .Values.gateway.keysHashesConfigMap }}
+            - { name: keys, mountPath: /keys, readOnly: true }
+            {{- end }}
+      volumes:
+        {{- if .Values.gateway.tlsSecret }}
+        - name: tls
+          secret: { secretName: {{ .Values.gateway.tlsSecret }} }
+        {{- end }}
+        {{- if .Values.gateway.keysHashesConfigMap }}
+        - name: keys
+          configMap: { name: {{ .Values.gateway.keysHashesConfigMap }} }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-gateway
+  labels: {{- include "specmesh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+spec:
+  type: {{ .Values.gateway.service.type }}
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: gateway }
+  ports:
+    - { name: quic, port: {{ .Values.gateway.quicPort }}, targetPort: quic, protocol: UDP }
+    - { name: ws, port: {{ .Values.gateway.wsPort }}, targetPort: ws, protocol: TCP }

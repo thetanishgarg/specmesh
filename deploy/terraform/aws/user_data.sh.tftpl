@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euxo pipefail
+apt-get update -y
+apt-get install -y git docker-compose-plugin jq
+git clone ${repo} /opt/specmesh
+cd /opt/specmesh
+export SPECMESH_MODEL='${model}'
+export HF_TOKEN='${hf_token}'
+docker compose -f deploy/docker/compose.yml -f deploy/docker/compose.gpu.yml up -d --build
+
+%{ if idle_minutes > 0 ~}
+# stop the VM after ${idle_minutes} idle minutes (no active sessions) to cap spend
+cat > /usr/local/bin/specmesh-idle-check <<'SCRIPT'
+#!/bin/bash
+STATE=/var/run/specmesh-idle
+active=$(curl -sf http://127.0.0.1:8642/api/stats | jq '.active_sessions' || echo 1)
+if [ "$active" = "0" ]; then
+  n=$(( $(cat $STATE 2>/dev/null || echo 0) + 1 )); echo $n > $STATE
+  if [ "$n" -ge ${idle_minutes} ]; then shutdown -h now; fi
+else
+  echo 0 > $STATE
+fi
+SCRIPT
+chmod +x /usr/local/bin/specmesh-idle-check
+echo "* * * * * root /usr/local/bin/specmesh-idle-check" > /etc/cron.d/specmesh-idle
+%{ endif ~}

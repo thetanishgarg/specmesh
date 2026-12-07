@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "specmesh.name" . }}-server
+  labels: {{- include "specmesh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  serviceName: {{ include "specmesh.name" . }}-server
+  replicas: {{ .Values.server.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: server }
+  template:
+    metadata:
+      labels: {{- include "specmesh.labels" . | nindent 8 }}
+        app.kubernetes.io/component: server
+    spec:
+      containers:
+        - name: server
+          image: {{ .Values.server.image }}
+          command: ["specmesh", "serve"]
+          args:
+            - --backend={{ .Values.server.backend }}
+            {{- if ne .Values.server.backend "toy" }}
+            - --model={{ .Values.server.model }}
+            {{- end }}
+            - --spec-tokens={{ .Values.server.specTokens }}
+            - --host=0.0.0.0
+            - --port={{ .Values.server.port }}
+            {{- if .Values.server.auth.enabled }}
+            - --auth
+            - --keys-db=/keys/specmesh.db
+            {{- end }}
+            {{- range .Values.server.extraArgs }}
+            - {{ . }}
+            {{- end }}
+          ports:
+            - { name: smp, containerPort: {{ .Values.server.port }} }
+          readinessProbe:
+            httpGet: { path: /healthz, port: smp }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: smp }
+            initialDelaySeconds: 300
+            periodSeconds: 15
+          {{- if .Values.server.hfTokenSecret }}
+          env:
+            - name: HF_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.server.hfTokenSecret }}, key: HF_TOKEN } }
+          {{- end }}
+          resources:
+            {{- toYaml .Values.server.resources | nindent 12 }}
+            {{- if gt (int .Values.server.gpus) 0 }}
+            limits:
+              nvidia.com/gpu: {{ .Values.server.gpus }}
+            {{- end }}
+          volumeMounts:
+            - { name: shm, mountPath: /dev/shm }
+            {{- if .Values.server.auth.enabled }}
+            - { name: keys, mountPath: /keys }
+            {{- end }}
+      volumes:
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 8Gi }
+        {{- if .Values.server.auth.enabled }}
+        - name: keys
+          secret: { secretName: {{ .Values.server.auth.keysSecret }} }
+        {{- end }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+# Headless service: the gateway addresses each replica directly for sticky routing.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "specmesh.name" . }}-server
+  labels: {{- include "specmesh.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  clusterIP: None
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: server }
+  ports:
+    - { name: smp, port: {{ .Values.server.port }}, targetPort: smp }

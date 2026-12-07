@@ -1,0 +1,12 @@
+# GPU override:  docker compose -f deploy/docker/compose.yml -f deploy/docker/compose.gpu.yml up --build
+services:
+  server:
+    build: { context: ../.., dockerfile: deploy/docker/Dockerfile.server-vllm }
+    command: ["--model", "${SPECMESH_MODEL:-Qwen/Qwen3-8B}", "--spec-tokens", "8"]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+    ipc: host
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]

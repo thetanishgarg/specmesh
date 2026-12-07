@@ -1,0 +1,46 @@
+# -- Verification servers (one pod per GPU or tensor-parallel group)
+server:
+  image: ghcr.io/thetanishgarg/specmesh-server-vllm:1.0.0
+  replicas: 1
+  backend: vllm            # vllm | hf | toy
+  model: Qwen/Qwen3-8B
+  specTokens: 8
+  extraArgs: []
+  port: 8642
+  gpus: 1                  # nvidia.com/gpu per pod (0 for toy/CPU)
+  resources:
+    requests: { cpu: "4", memory: 32Gi }
+    limits: { memory: 64Gi }
+  hfTokenSecret: ""        # name of a Secret with key HF_TOKEN, for gated models
+  auth:
+    enabled: false
+    keysSecret: ""         # Secret with key specmesh.db (SQLite key store)
+  nodeSelector: {}
+  tolerations: []
+
+# -- Edge gateway (QUIC + WebSocket, sticky routing to servers)
+gateway:
+  image: ghcr.io/thetanishgarg/specmesh-gateway:1.0.0
+  replicas: 2
+  quicPort: 4433
+  wsPort: 8640
+  healthPort: 8641
+  tlsSecret: ""            # kubernetes.io/tls Secret; empty = self-signed (dev only)
+  keysHashesConfigMap: ""  # ConfigMap with key `hashes` (SHA-256 of API keys, one per line)
+  service:
+    type: LoadBalancer     # needs UDP support for QUIC
+  resources:
+    requests: { cpu: 500m, memory: 256Mi }
+
+# -- Autoscaling servers on the policy load signal (requires KEDA)
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 8
+  prometheusAddress: http://prometheus-server.monitoring.svc
+  targetLoad: "0.8"
+
+# -- Prometheus Operator ServiceMonitor
+serviceMonitor:
+  enabled: false
+  interval: 10s
