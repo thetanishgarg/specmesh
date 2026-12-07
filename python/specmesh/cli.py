@@ -144,6 +144,7 @@ def cmd_bench(a: argparse.Namespace) -> int:
             max_tokens=a.max_tokens,
             step_base_ms=a.step_ms,
             drafter_noise=a.noise,
+            draft_ms=a.draft_ms,
             temperature=a.temperature,
             requests_per_user=a.requests,
             tpot_target_ms=a.tpot_ms,
@@ -161,20 +162,34 @@ def cmd_bench(a: argparse.Namespace) -> int:
             prompts = [line.strip() for line in f if line.strip()]
     else:
         prompts = ["Tell me about speculative decoding."] * 16
-    res = asyncio.run(
-        run_remote(
-            a.url,
-            drafter=drafter,
-            prompts=prompts,
-            users=int(a.users.split(",")[0]),
-            link=a.links.split(",")[0],
-            max_tokens=a.max_tokens,
-            temperature=a.temperature,
-            strategy=a.strategies.split(",")[0],
-            api_key=a.api_key,
+    rows = []
+    for strategy in a.strategies.split(","):
+        for users in (int(u) for u in a.users.split(",")):
+            res = asyncio.run(
+                run_remote(
+                    a.url,
+                    drafter=None if strategy == "plain" else drafter,
+                    prompts=prompts,
+                    users=users,
+                    link=a.links.split(",")[0],
+                    max_tokens=a.max_tokens,
+                    temperature=a.temperature,
+                    strategy=strategy,
+                    api_key=a.api_key,
+                )
+            )
+            rows.append(res.__dict__)
+            print(json.dumps(res.__dict__), file=sys.stderr)
+    if a.out:
+        with open(a.out, "w") as f:
+            json.dump(rows, f, indent=1)
+    print("| strategy | users | tok/s per user | TPOT p95 (ms) | tokens/round | nodes/token |")
+    print("| --- | --- | --- | --- | --- | --- |")
+    for r in rows:
+        print(
+            f"| {r['strategy']} | {r['users']} | {r['tokens_per_s_user']:.1f} | "
+            f"{r['tpot_ms_p95']:.1f} | {r['tokens_per_round']:.2f} | {r['nodes_per_token']:.2f} |"
         )
-    )
-    print(json.dumps(res.__dict__, indent=1))
     return 0
 
 
@@ -383,6 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--max-tokens", type=int, default=64)
     b.add_argument("--step-ms", type=float, default=20.0)
     b.add_argument("--noise", type=float, default=0.3)
+    b.add_argument("--draft-ms", type=float, default=3.0, help="modelled drafter forward time")
     b.add_argument("--temperature", type=float, default=0.0)
     b.add_argument("--requests", type=int, default=2)
     b.add_argument("--tpot-ms", type=float, default=60.0)

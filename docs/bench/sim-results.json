@@ -1,0 +1,581 @@
+{
+ "config": {
+  "vocab_size": 512,
+  "step_base_ms": 20.0,
+  "step_per_token_ms": 0.15,
+  "drafter_noise": 0.3,
+  "draft_ms": 3.0,
+  "max_tokens": 64,
+  "temperature": 0.0,
+  "links": [
+   "wifi",
+   "4g",
+   "cross-region"
+  ],
+  "strategies": [
+   "plain",
+   "naive",
+   "specmesh"
+  ],
+  "users": [
+   1,
+   4,
+   16
+  ],
+  "gamma": 4,
+  "requests_per_user": 2,
+  "warmup_requests": 1,
+  "tpot_target_ms": 60.0
+ },
+ "results": [
+  {
+   "strategy": "plain",
+   "link": "wifi",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 5.027191844999834,
+   "tokens_per_s_total": 25.461530800204468,
+   "tokens_per_s_user": 25.461530800204468,
+   "tpot_ms_mean": 39.27407364062674,
+   "tpot_ms_p95": 39.23329503125217,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.1875,
+   "server_busy": 0.5309839773978188,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 128
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "wifi",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 5.559752574999948,
+   "tokens_per_s_total": 92.09042904216018,
+   "tokens_per_s_user": 23.022607260540045,
+   "tpot_ms_mean": 43.16318652929496,
+   "tpot_ms_p95": 43.37635543750196,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.3671875,
+   "server_busy": 0.9757668234034654,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 512
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "wifi",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 5.837991832000625,
+   "tokens_per_s_total": 350.8055610448104,
+   "tokens_per_s_user": 21.92534756530065,
+   "tpot_ms_mean": 45.045048365721655,
+   "tpot_ms_p95": 45.568395906258274,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.3857421875,
+   "server_busy": 0.977703681721159,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 2048
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "wifi",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 3.0135052739997263,
+   "tokens_per_s_total": 42.47545245876069,
+   "tokens_per_s_user": 42.47545245876069,
+   "tpot_ms_mean": 23.542207187496444,
+   "tpot_ms_p95": 17.30343687499669,
+   "tokens_per_round": 2.3703703703703702,
+   "nodes_per_token": 1.6875,
+   "bytes_per_token": 45.59375,
+   "server_busy": 0.3845123693663536,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 54
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "wifi",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 3.4327593130001333,
+   "tokens_per_s_total": 149.15115023095711,
+   "tokens_per_s_user": 37.28778755773928,
+   "tpot_ms_mean": 23.305973345705056,
+   "tpot_ms_p95": 28.47027184375861,
+   "tokens_per_round": 2.797814207650273,
+   "nodes_per_token": 1.4296875,
+   "bytes_per_token": 40.140625,
+   "server_busy": 0.8851180321593592,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 183
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "wifi",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 5.040156090999517,
+   "tokens_per_s_total": 406.33662192669505,
+   "tokens_per_s_user": 25.39603887041844,
+   "tpot_ms_mean": 26.784319035156212,
+   "tpot_ms_p95": 38.35674192187355,
+   "tokens_per_round": 3.01620029455081,
+   "nodes_per_token": 1.326171875,
+   "bytes_per_token": 38.2275390625,
+   "server_busy": 0.8164673715874249,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 679
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "wifi",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 2.3600282699999298,
+   "tokens_per_s_total": 54.23663844501482,
+   "tokens_per_s_user": 54.23663844501482,
+   "tpot_ms_mean": 18.435328578121357,
+   "tpot_ms_p95": 13.691862984373415,
+   "tokens_per_round": 2.9767441860465116,
+   "nodes_per_token": 3.6015625,
+   "bytes_per_token": 58.9140625,
+   "server_busy": 0.4081544340990218,
+   "conditional_hit_rate": 1.0,
+   "arms": {
+    "neural": 41,
+    "lookup": 2
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "wifi",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 2.961296792000212,
+   "tokens_per_s_total": 172.8972257637739,
+   "tokens_per_s_user": 43.22430644094347,
+   "tpot_ms_mean": 20.7404854687514,
+   "tpot_ms_p95": 25.919513062504507,
+   "tokens_per_round": 3.710144927536232,
+   "nodes_per_token": 6.01171875,
+   "bytes_per_token": 83.734375,
+   "server_busy": 0.8473844711474999,
+   "conditional_hit_rate": 0.24193548387096775,
+   "arms": {
+    "neural": 166,
+    "lookup": 5,
+    "mix": 10,
+    "none": 4
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "wifi",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 4.737220268999408,
+   "tokens_per_s_total": 432.3210413926091,
+   "tokens_per_s_user": 27.02006508703807,
+   "tpot_ms_mean": 26.762684130857917,
+   "tpot_ms_p95": 38.11887160937033,
+   "tokens_per_round": 3.01620029455081,
+   "nodes_per_token": 3.30517578125,
+   "bytes_per_token": 68.68310546875,
+   "server_busy": 0.906648513918583,
+   "conditional_hit_rate": 0.3180147058823529,
+   "arms": {
+    "neural": 890,
+    "lookup": 27,
+    "mix": 55,
+    "none": 78
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "4g",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 10.817367804999776,
+   "tokens_per_s_total": 11.832823132891768,
+   "tokens_per_s_user": 11.832823132891768,
+   "tpot_ms_mean": 84.5098248359335,
+   "tpot_ms_p95": 84.45657535936846,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.875,
+   "server_busy": 0.24724650970645537,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 128
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "4g",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 11.560844964000353,
+   "tokens_per_s_total": 44.28742030485933,
+   "tokens_per_s_user": 11.071855076214833,
+   "tpot_ms_mean": 89.78185861132815,
+   "tpot_ms_p95": 90.37570607812029,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.8828125,
+   "server_busy": 0.8828968922069077,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 512
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "4g",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 12.47846053899957,
+   "tokens_per_s_total": 164.12280934809874,
+   "tokens_per_s_user": 10.257675584256171,
+   "tpot_ms_mean": 95.72114022363066,
+   "tpot_ms_p95": 97.44551978124605,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 56.9013671875,
+   "server_busy": 0.9727045297826183,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 2048
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "4g",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 5.565299889000016,
+   "tokens_per_s_total": 22.999659057546186,
+   "tokens_per_s_user": 22.999659057546186,
+   "tpot_ms_mean": 43.47818814843407,
+   "tpot_ms_p95": 31.767323374992884,
+   "tokens_per_round": 2.3703703703703702,
+   "nodes_per_token": 1.6875,
+   "bytes_per_token": 45.765625,
+   "server_busy": 0.20817293552954308,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 54
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "4g",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 5.736977915999887,
+   "tokens_per_s_total": 89.24559367259904,
+   "tokens_per_s_user": 22.31139841814976,
+   "tpot_ms_mean": 38.09124034374989,
+   "tpot_ms_p95": 46.57297948436678,
+   "tokens_per_round": 2.797814207650273,
+   "nodes_per_token": 1.4296875,
+   "bytes_per_token": 40.484375,
+   "server_busy": 0.6560569021022217,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 183
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "4g",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 7.706987603999551,
+   "tokens_per_s_total": 265.73287842544187,
+   "tokens_per_s_user": 16.608304901590117,
+   "tpot_ms_mean": 39.06914639746128,
+   "tpot_ms_p95": 61.19094898437538,
+   "tokens_per_round": 3.01620029455081,
+   "nodes_per_token": 1.326171875,
+   "bytes_per_token": 38.5712890625,
+   "server_busy": 0.7760849565785107,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 679
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "4g",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 4.261747286000173,
+   "tokens_per_s_total": 30.03462932222181,
+   "tokens_per_s_user": 30.03462932222181,
+   "tpot_ms_mean": 33.293047101565776,
+   "tpot_ms_p95": 22.487096171872167,
+   "tokens_per_round": 3.3684210526315788,
+   "nodes_per_token": 5.28125,
+   "bytes_per_token": 72.1875,
+   "server_busy": 0.20998994472047242,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 36,
+    "lookup": 2
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "4g",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 4.536933680999937,
+   "tokens_per_s_total": 112.85155040819454,
+   "tokens_per_s_user": 28.212887602048635,
+   "tpot_ms_mean": 30.170666083982667,
+   "tpot_ms_p95": 41.47564070312626,
+   "tokens_per_round": 4.530973451327434,
+   "nodes_per_token": 7.60546875,
+   "bytes_per_token": 92.86328125,
+   "server_busy": 0.5788073815146563,
+   "conditional_hit_rate": 0.1935483870967742,
+   "arms": {
+    "neural": 127,
+    "lookup": 5,
+    "mix": 6
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "4g",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 7.538524696999957,
+   "tokens_per_s_total": 271.67119327937274,
+   "tokens_per_s_user": 16.979449579960797,
+   "tpot_ms_mean": 34.28772042529182,
+   "tpot_ms_p95": 56.11007892187558,
+   "tokens_per_round": 3.9384615384615387,
+   "nodes_per_token": 5.26220703125,
+   "bytes_per_token": 76.96142578125,
+   "server_busy": 0.721704601320981,
+   "conditional_hit_rate": 0.26492537313432835,
+   "arms": {
+    "neural": 628,
+    "lookup": 37,
+    "mix": 24,
+    "none": 28
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "cross-region",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 13.489942459000304,
+   "tokens_per_s_total": 9.48855048040625,
+   "tokens_per_s_user": 9.48855048040625,
+   "tpot_ms_mean": 105.38929946874731,
+   "tpot_ms_p95": 105.33133318749321,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 57.046875,
+   "server_busy": 0.19884428337238674,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 128
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "cross-region",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 13.58184461699966,
+   "tokens_per_s_total": 37.69738311975365,
+   "tokens_per_s_user": 9.424345779938413,
+   "tpot_ms_mean": 105.78879461718849,
+   "tpot_ms_p95": 106.07754006250047,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 57.0546875,
+   "server_busy": 0.7793947581869262,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 512
+   }
+  },
+  {
+   "strategy": "plain",
+   "link": "cross-region",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 14.640974254000866,
+   "tokens_per_s_total": 139.8814016383065,
+   "tokens_per_s_user": 8.742587602394156,
+   "tpot_ms_mean": 112.28828919824174,
+   "tpot_ms_p95": 113.71958078125033,
+   "tokens_per_round": 1.0,
+   "nodes_per_token": 0.0,
+   "bytes_per_token": 57.0732421875,
+   "server_busy": 0.9588165153132289,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "none": 2048
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "cross-region",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 6.707837465000011,
+   "tokens_per_s_total": 19.08215586138979,
+   "tokens_per_s_user": 19.08215586138979,
+   "tpot_ms_mean": 52.404144093749494,
+   "tpot_ms_p95": 38.70542578124514,
+   "tokens_per_round": 2.3703703703703702,
+   "nodes_per_token": 1.6875,
+   "bytes_per_token": 45.9375,
+   "server_busy": 0.17295912789368062,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 54
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "cross-region",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 6.729897830000482,
+   "tokens_per_s_total": 76.07842094089612,
+   "tokens_per_s_user": 19.01960523522403,
+   "tpot_ms_mean": 44.822838660158126,
+   "tpot_ms_p95": 56.06613301561936,
+   "tokens_per_round": 2.797814207650273,
+   "nodes_per_token": 1.4296875,
+   "bytes_per_token": 40.484375,
+   "server_busy": 0.5504855009077362,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 183
+   }
+  },
+  {
+   "strategy": "naive",
+   "link": "cross-region",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 9.366332173000046,
+   "tokens_per_s_total": 218.6554952539147,
+   "tokens_per_s_user": 13.665968453369668,
+   "tpot_ms_mean": 47.06223668847631,
+   "tpot_ms_p95": 71.2105081562413,
+   "tokens_per_round": 3.01620029455081,
+   "nodes_per_token": 1.326171875,
+   "bytes_per_token": 38.5712890625,
+   "server_busy": 0.7361106478666666,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 679
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "cross-region",
+   "users": 1,
+   "tokens": 128,
+   "wall_s": 5.033545601999322,
+   "tokens_per_s_total": 25.429391153058884,
+   "tokens_per_s_user": 25.429391153058884,
+   "tpot_ms_mean": 39.322385695321316,
+   "tpot_ms_p95": 25.590030515630247,
+   "tokens_per_round": 3.5555555555555554,
+   "nodes_per_token": 6.109375,
+   "bytes_per_token": 79.125,
+   "server_busy": 0.17257913083360824,
+   "conditional_hit_rate": 0.0,
+   "arms": {
+    "neural": 34,
+    "lookup": 2
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "cross-region",
+   "users": 4,
+   "tokens": 512,
+   "wall_s": 5.288379222000003,
+   "tokens_per_s_total": 96.81605242491811,
+   "tokens_per_s_user": 24.204013106229528,
+   "tpot_ms_mean": 34.41004090625022,
+   "tpot_ms_p95": 46.84680976562561,
+   "tokens_per_round": 4.612612612612613,
+   "nodes_per_token": 7.681640625,
+   "bytes_per_token": 93.111328125,
+   "server_busy": 0.4998418398211572,
+   "conditional_hit_rate": 0.2222222222222222,
+   "arms": {
+    "neural": 121,
+    "lookup": 5,
+    "mix": 6
+   }
+  },
+  {
+   "strategy": "specmesh",
+   "link": "cross-region",
+   "users": 16,
+   "tokens": 2048,
+   "wall_s": 7.9853695989995686,
+   "tokens_per_s_total": 256.46903059522504,
+   "tokens_per_s_user": 16.029314412201565,
+   "tpot_ms_mean": 38.56068401513646,
+   "tpot_ms_p95": 60.12218775001088,
+   "tokens_per_round": 4.338983050847458,
+   "nodes_per_token": 6.0927734375,
+   "bytes_per_token": 81.728515625,
+   "server_busy": 0.7351295713026821,
+   "conditional_hit_rate": 0.2995169082125604,
+   "arms": {
+    "neural": 556,
+    "lookup": 30,
+    "mix": 24,
+    "none": 7
+   }
+  }
+ ],
+ "capacity_at_tpot_target": {
+  "wifi": {
+   "plain": 16,
+   "naive": 16,
+   "specmesh": 16
+  },
+  "4g": {
+   "plain": 0,
+   "naive": 4,
+   "specmesh": 16
+  },
+  "cross-region": {
+   "plain": 0,
+   "naive": 4,
+   "specmesh": 4
+  }
+ }
+}

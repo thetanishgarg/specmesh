@@ -82,6 +82,21 @@ class DraftSession:
         # a single worker serialises access to the (stateful, non-thread-safe) drafters
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="specmesh-draft")
         self.stats = SessionStats()
+        # conditional trees are sent only when their (hit-rate corrected) chance pays off
+        self.cond_min_prob = 0.05
+        self.cond_predicted = 0.0
+        # moving estimate of a round's non-drafting time (network + server queue + step)
+        self.transport_s: float | None = None
+
+    def known_rewards(self) -> dict[str, float]:
+        """Arms whose throughput is computed rather than explored (see the bandit)."""
+        if self.transport_s is None:
+            return {}
+        return {NONE_ARM: 1.0 / max(self.transport_s, 1e-4)}
+
+    def cond_correction(self) -> float:
+        """Observed / predicted conditional hit rate, shrunk towards 1 with little data."""
+        return min(2.0, max(0.1, (self.stats.conditional_hits + 1.0) / (self.cond_predicted + 1.0)))
 
     def apply_policy(self, conn: Connection) -> None:
         p = conn.policy
@@ -223,7 +238,12 @@ class Generation:
             ctx = context_key(
                 not self.params.greedy, ds.regime.belief, copy_rate, self._structured is not None
             )
-            arm = ds.bandit.choose(ctx, [a for a in arms if a in ds.allowed_arms])
+            allowed = [a for a in arms if a in ds.allowed_arms]
+            # an arm whose drafter has nothing to propose here would waste a round:
+            # checking the lookup index is free, so mask it before choosing
+            if self._lookup is not None and self._lookup.propose(base) is None:
+                allowed = [a for a in allowed if a not in ("lookup", "mix")] or allowed
+            arm = ds.bandit.choose(ctx, allowed, known=ds.known_rewards())
             built = await build(base, arm)
             epoch += 1
             msg = DraftTreeMsg(
@@ -278,13 +298,21 @@ class Generation:
                     def guess(nf: _Inflight = nf, k: int = k) -> list[tuple[list[int], float]]:
                         assert nf.drafter is not None
                         return guess_outcomes(
-                            nf.built, nf.base, nf.drafter, self.params, ds.calib, k=k
+                            nf.built,
+                            nf.base,
+                            nf.drafter,
+                            self.params,
+                            ds.calib,
+                            k=k,
+                            min_prob=ds.cond_min_prob / ds.cond_correction(),
+                            belief=nf.belief,
                         )
 
                     guesses = await loop.run_in_executor(ds.pool, guess)
-                    for toks, _prob in guesses:
+                    for toks, prob in guesses:
                         if not self._room_for(committed, newest.base, toks):
                             continue
+                        ds.cond_predicted += prob
                         assumed = newest.base + toks
                         await send(
                             assumed,
@@ -348,6 +376,11 @@ class Generation:
         ds.builder.learn(rec.built, per_node)
         ds.regime.observe_round(path, extra_positions=1)
         ds.tracker.update(rec.belief, len(v.tokens), max(seconds, 1e-6))
+        if not rec.conditional:
+            t = max(seconds - rec.built.seconds, 1e-4)
+            ds.transport_s = (
+                t if ds.transport_s is None else ds.transport_s + 0.2 * (t - ds.transport_s)
+            )
         ctx = self._bandit_ctx.pop(rec.epoch, None)
         if ctx is not None:
             ds.bandit.update(ctx, rec.arm, len(v.tokens) / max(seconds, 1e-6))

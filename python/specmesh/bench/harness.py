@@ -1,8 +1,9 @@
 """Benchmark harness.
 
-``run_sim`` runs the whole stack in one process: a SpecMesh server over a toy backend whose
-step time models a memory-bound GPU (``base + per_node * tokens`` per batched step), many
-concurrent clients behind emulated network links, and several strategies:
+``run_sim`` runs the whole stack: a SpecMesh server (in its own process, standing in for the
+GPU machine) over a toy backend whose step time models a memory-bound GPU
+(``base + per_node * tokens`` per batched step), many concurrent clients behind emulated
+network links, and several strategies:
 
 * ``plain``     no drafting; every token costs a round trip and a target step
 * ``naive``     remote speculative decoding as in the literature's baseline: a fixed-length
@@ -21,23 +22,20 @@ from __future__ import annotations
 import asyncio
 import json
 import statistics
+import sys
 import time
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
-from aiohttp.test_utils import TestServer
 
 from ..algorithms.tree_builder import BuildLimits, BuiltTree, CostModel, TreeBuilder
-from ..backends.toy import ToyBackend
 from ..client.connection import Connection, WSConnection
-from ..client.generation import DraftSession, Generation
+from ..client.generation import DraftSession, Generation, SessionStats
 from ..drafters.base import Drafter
 from ..drafters.toy import ToyDrafter, ToySpec
 from ..sampling import SamplingParams
-from ..server.app import ENGINE, ServerConfig, create_app
-from ..tokenizers import ToyTokenizer
 from ..tree import DraftTree
 from .netem import PROFILES, DelayedConnection, LinkProfile
 
@@ -138,6 +136,7 @@ async def run_strategy(
     gamma: int = 4,
     requests_per_user: int = 2,
     stats_fn: Any = None,
+    warmup_requests: int = 0,
 ) -> StrategyResult:
     tpots: list[float] = []
     sessions: list[DraftSession] = []
@@ -146,7 +145,17 @@ async def run_strategy(
         ws = await WSConnection(url).connect()
         conns.append(DelayedConnection(ws, link, seed=u))
         sessions.append(_session(strategy, drafter_factory(), gamma))
-    before = stats_fn() if stats_fn else None
+    if warmup_requests:
+        # devices are long-lived: let each one learn (calibration, bandit) before timing
+        async def warm(u: int) -> None:
+            for w in range(warmup_requests):
+                p = prompts[-1 - (u * warmup_requests + w) % len(prompts)]
+                await _one_user(conns[u], sessions[u], p, params, [])
+
+        await asyncio.gather(*(warm(u) for u in range(users)))
+        for sess in sessions:
+            sess.stats = SessionStats()
+    before = await stats_fn() if stats_fn else None
     t0 = time.perf_counter()
 
     async def user(u: int) -> int:
@@ -158,7 +167,7 @@ async def run_strategy(
 
     counts = await asyncio.gather(*(user(u) for u in range(users)))
     wall = time.perf_counter() - t0
-    after = stats_fn() if stats_fn else None
+    after = await stats_fn() if stats_fn else None
     for c in conns:
         await c.close()
     for s in sessions:
@@ -206,6 +215,7 @@ class SimConfig:
     step_base_ms: float = 20.0
     step_per_token_ms: float = 0.15
     drafter_noise: float = 0.3
+    draft_ms: float = 3.0  # modelled drafter forward time on the device
     max_tokens: int = 64
     temperature: float = 0.0
     links: tuple[str, ...] = ("wifi", "4g")
@@ -213,22 +223,31 @@ class SimConfig:
     users: tuple[int, ...] = (1, 4, 16)
     gamma: int = 4
     requests_per_user: int = 2
+    warmup_requests: int = 1  # untimed, per user, before measuring (all strategies)
     tpot_target_ms: float = 60.0
 
 
 async def run_sim(cfg: SimConfig) -> dict[str, Any]:
     spec = ToySpec(vocab_size=cfg.vocab_size)
-    backend = ToyBackend(
-        spec, step_base_s=cfg.step_base_ms / 1000, step_per_node_s=cfg.step_per_token_ms / 1000
+    # the simulated GPU server runs in its own process, so client work cannot slow it down
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "specmesh.bench.toyserver",
+        json.dumps(asdict(cfg)),
+        stdout=asyncio.subprocess.PIPE,
     )
-    app = create_app(backend, ToyTokenizer(cfg.vocab_size), ServerConfig(keys_db=":memory:"))
-    server = TestServer(app)
-    await server.start_server()
-    url = str(server.make_url("/"))
-    engine = app[ENGINE]
+    assert proc.stdout is not None
+    line = await asyncio.wait_for(proc.stdout.readline(), 60)
+    port = int(line.decode().strip())
+    url = f"http://127.0.0.1:{port}/"
+    import aiohttp
 
-    def stats() -> dict:
-        return engine.metrics.snapshot(len(engine.sessions))
+    http = aiohttp.ClientSession()
+
+    async def stats() -> dict:
+        async with http.get(url + "api/stats") as r:
+            return dict(await r.json())
 
     rng = np.random.default_rng(0)
     prompts = [rng.integers(1, cfg.vocab_size, size=8).tolist() for _ in range(64)]
@@ -243,16 +262,21 @@ async def run_sim(cfg: SimConfig) -> dict[str, Any]:
                         strategy,
                         PROFILES[link],
                         users,
-                        drafter_factory=lambda: ToyDrafter(spec, noise=cfg.drafter_noise),
+                        drafter_factory=lambda: ToyDrafter(
+                            spec, noise=cfg.drafter_noise, eval_latency_s=cfg.draft_ms / 1000
+                        ),
                         prompts=prompts,
                         params=params,
                         gamma=cfg.gamma,
                         requests_per_user=cfg.requests_per_user,
+                        warmup_requests=cfg.warmup_requests,
                         stats_fn=stats,
                     )
                     results.append(r)
     finally:
-        await server.close()
+        await http.close()
+        proc.terminate()
+        await proc.wait()
     capacity: dict[str, dict[str, int]] = {}
     for link in cfg.links:
         capacity[link] = {}

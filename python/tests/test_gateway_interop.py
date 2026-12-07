@@ -34,7 +34,9 @@ def _free_port() -> int:
 
 @pytest.mark.skipif(GATEWAY is None, reason="gateway binary not built")
 async def test_python_client_through_rust_gateway(tmp_path) -> None:
-    app = create_app(ToyBackend(SPEC), ToyTokenizer(512), ServerConfig(keys_db=str(tmp_path / "k.db")))
+    app = create_app(
+        ToyBackend(SPEC), ToyTokenizer(512), ServerConfig(keys_db=str(tmp_path / "k.db"))
+    )
     server = TestServer(app)
     await server.start_server()
     ws_port, quic_port, health_port = _free_port(), _free_port(), _free_port()

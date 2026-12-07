@@ -200,9 +200,9 @@ class TreeBuilder:
     def _push_children(self, heap, parent, q, value, depth, belief, branching) -> None:
         ent = q.entropy()
         order = np.argsort(-np.asarray(q.probs), kind="stable")[:branching]
-        for k in order:
+        for j, k in enumerate(order):
             tok, qp = q.tokens[int(k)], q.probs[int(k)]
-            feat = features(qp, ent, belief, depth)
+            feat = features(qp, ent, belief, depth, top=j == 0)
             est = self._cal.predict_x(feat)
             heapq.heappush(heap, (-(value * est), next(self._counter), parent, tok, est, feat))
 
@@ -229,7 +229,11 @@ class TreeBuilder:
                 continue
             out.node_dists[node] = q
             ent = q.entropy()
-            ests = [self._cal.predict_x(features(p, ent, belief, depth + 1)) for p in q.probs]
+            top_i = int(np.argmax(q.probs))
+            feats = [
+                features(p, ent, belief, depth + 1, top=j == top_i) for j, p in enumerate(q.probs)
+            ]
+            ests = [self._cal.predict_x(f) for f in feats]
             single = float(np.dot(q.probs, ests))  # E_q[acceptance of one draw]
             p_any = 1.0 - (1.0 - single) ** m
             if value * p_any < lam * m * cost.t_vnode:
@@ -240,7 +244,8 @@ class TreeBuilder:
                 draws[x] = draws.get(x, 0) + 1
             tree.set_child_q(node, q)
             for x, mult in draws.items():
-                est = ests[q.tokens.index(x)]
+                xi = q.tokens.index(x)
+                est = ests[xi]
                 pv = value * p_any * mult / m
                 i = tree.add(
                     node,
@@ -250,7 +255,7 @@ class TreeBuilder:
                     est_accept=est,
                     path_value=pv,
                 )
-                out.feats.append(features(q.prob(x), ent, belief, depth + 1))
+                out.feats.append(feats[xi])
                 heapq.heappush(heap, (-pv, next(self._counter), i))
         return out
 
@@ -300,6 +305,7 @@ def guess_outcomes(
     k: int = 1,
     min_prob: float = 0.05,
     max_fresh_evals: int = 2,
+    belief: float = 0.5,
 ) -> list[tuple[list[int], float]]:
     """The ``k`` most likely outcomes of verifying ``built`` (algorithm A3).
 
@@ -322,9 +328,17 @@ def guess_outcomes(
     def kth_best() -> float:
         return sorted((p for _, p in found), reverse=True)[k - 1] if len(found) >= k else 0.0
 
+    # P(path to n accepted, then rejection there) = pv(n) - sum of its children's pv
+    child_pv: dict[int, float] = {}
+    for n in tree.nodes:
+        child_pv[n.parent] = child_pv.get(n.parent, 0.0) + n.path_value
+
     for node, pv in cands:
-        if pv * calib.clip_hi <= max(kth_best(), min_prob):
+        if pv <= max(kth_best(), min_prob):
             break
+        stop = max(pv - child_pv.get(node, 0.0), 0.0)
+        if stop <= max(kth_best(), min_prob):
+            continue
         q = built.node_dists.get(node)
         path = tree.path_tokens(node) if node >= 0 else []
         if q is None:
@@ -337,12 +351,21 @@ def guess_outcomes(
                 continue
             built.node_dists[node] = q
         kids = {tree.nodes[c].token for c in cmap.get(node, [])}
+        ranked = sorted(zip(q.tokens, q.probs, strict=True), key=lambda x: -x[1])
         ent = q.entropy()
+        depth = len(path) + 1
+        # calibrated chance that the target emits each token here
+        acc = [
+            calib.predict(float(qp), ent, belief, depth, top=r == 0)
+            for r, (_, qp) in enumerate(ranked)
+        ]
+        rest = max(1.0 - sum(a for (t, _), a in zip(ranked, acc, strict=True) if t in kids), 1e-3)
         taken = 0
-        for tok, qp in sorted(zip(q.tokens, q.probs, strict=True), key=lambda x: -x[1]):
+        for (tok, _qp), a in zip(ranked, acc, strict=True):
             if tok in kids:
                 continue
-            found.append(([*path, tok], pv * calib.predict(qp, ent, 0.5, len(path) + 1)))
+            # the target's next token, given that it rejected every child of this node
+            found.append(([*path, tok], stop * min(a / rest, 1.0)))
             taken += 1
             if taken >= 2:
                 break

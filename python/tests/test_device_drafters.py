@@ -1,6 +1,8 @@
 """Optional drafters that need hardware or downloads CI does not have.
 
-Run on a Mac:  SPECMESH_MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit pytest tests/test_device_drafters.py
+Run on a Mac:
+    SPECMESH_MLX_MODEL=mlx-community/Qwen2.5-0.5B-Instruct-4bit \
+        pytest tests/test_device_drafters.py
 With a GGUF:   SPECMESH_GGUF=/path/model.gguf pytest tests/test_device_drafters.py
 """
 
@@ -12,7 +14,7 @@ import numpy as np
 import pytest
 
 
-def _check_prefix_reuse(d) -> None:  # noqa: ANN001
+def _check_prefix_reuse(d) -> None:
     a = d.logits([1, 2, 3])
     b = d.logits([1, 2, 3, 4])  # extends the cache by one token
     c = d.logits([1, 2, 5])  # jumps to another branch (cache trimmed)
@@ -23,7 +25,9 @@ def _check_prefix_reuse(d) -> None:  # noqa: ANN001
     np.testing.assert_allclose(d.logits([1, 2, 3]), a, rtol=1e-3, atol=1e-3)
 
 
-@pytest.mark.skipif(not os.environ.get("SPECMESH_MLX_MODEL"), reason="set SPECMESH_MLX_MODEL on Apple Silicon")
+@pytest.mark.skipif(
+    not os.environ.get("SPECMESH_MLX_MODEL"), reason="set SPECMESH_MLX_MODEL on Apple Silicon"
+)
 def test_mlx_drafter_prefix_cache() -> None:
     from specmesh.drafters.mlx import MLXDrafter
 

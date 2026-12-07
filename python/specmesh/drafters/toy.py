@@ -11,12 +11,14 @@ close to it; in the hard regime the target is flat and the draft is noisy.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
 
+from ..sampling import SamplingParams, SparseDist
 from .base import Drafter
 
 
@@ -77,12 +79,43 @@ class ToyDrafter(Drafter):
     name = "toy"
 
     def __init__(
-        self, spec: ToySpec = ToySpec(), noise: float = 1.5, drafter_id: int = 1, top_k: int = 8
+        self,
+        spec: ToySpec = ToySpec(),
+        noise: float = 1.5,
+        drafter_id: int = 1,
+        top_k: int = 8,
+        eval_latency_s: float = 0.0,
     ) -> None:
         super().__init__()
         self.lm = ToyLM(spec, noise=noise)
         self.drafter_id = drafter_id
         self.top_k = top_k
+        # modelled on-device forward time; sleeping (not computing) lets many simulated
+        # devices draft in parallel inside one benchmark process, as real devices do
+        self.eval_latency_s = eval_latency_s
+        self._dist_cache: dict[tuple, SparseDist] = {}
 
     def logits(self, context: Sequence[int]) -> np.ndarray:
         return self.lm.logits(context)
+
+    def dist(self, context: Sequence[int], params: SamplingParams) -> SparseDist:
+        self.evals += 1
+        if self.eval_latency_s > 0:
+            time.sleep(self.eval_latency_s)
+        # the toy model is a pure function of (suffix, regime): cache the distribution
+        key = (
+            tuple(int(t) for t in context[-self.lm.spec.order :]),
+            self.lm.regime(context),
+            params.greedy,
+            params.temperature,
+            params.top_k,
+            params.top_p,
+        )
+        d = self._dist_cache.get(key)
+        if d is None:
+            d = super().dist(context, params)
+            self.evals -= 1  # super() counted it again
+            if len(self._dist_cache) > 200_000:
+                self._dist_cache.clear()
+            self._dist_cache[key] = d
+        return d

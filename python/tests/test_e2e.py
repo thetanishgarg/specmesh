@@ -79,7 +79,25 @@ async def test_greedy_over_websocket_matches_plain_greedy(tmp_path, pipelining: 
         assert ds.stats.tokens / ds.stats.rounds > 1.3
         if pipelining:
             assert ds.stats.conditional_sent > 0
-            assert ds.stats.conditional_hits > 0
+    finally:
+        await server.close()
+
+
+async def test_pipelining_hits_when_outcomes_are_predictable(tmp_path) -> None:
+    """A drafter that matches the target makes outcomes predictable: conditional trees hit."""
+    server = await start(tmp_path, step_base_s=0.01)
+    try:
+        ws = await WSConnection(str(server.make_url("/"))).connect()
+        conn = DelayedConnection(ws, PROFILES["4g"], seed=0)
+        ds = DraftSession(ToyDrafter(SPEC, noise=0.0), bandit_seed=0, allowed_arms=["neural"])
+        for prompt in ([5, 6, 7], [100, 3]):
+            gen = Generation(
+                conn, ds, SamplingParams(temperature=0.0, max_tokens=80), prompt_tokens=prompt
+            )
+            assert await gen.run() == plain_greedy(prompt, 80)
+        await conn.close()
+        assert ds.stats.conditional_sent > 0
+        assert ds.stats.conditional_hits > 0
     finally:
         await server.close()
 
@@ -289,7 +307,9 @@ async def test_lookup_drafting_accelerates_copying(tmp_path) -> None:
         # the start of the text makes the target repeat what followed it
         a = next(seed + ref[:k] for k in range(40, 120) if lm.regime(seed + ref[:k]) == 0)
         prompt = a + seed + ref[:20]
-        gen = Generation(conn, ds, SamplingParams(temperature=0.0, max_tokens=40), prompt_tokens=prompt)
+        gen = Generation(
+            conn, ds, SamplingParams(temperature=0.0, max_tokens=40), prompt_tokens=prompt
+        )
         out = await gen.run()
         assert out == plain_greedy(prompt, 40)
         assert out[:20] == ref[20:40]  # the target really is copying

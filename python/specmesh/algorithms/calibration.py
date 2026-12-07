@@ -21,27 +21,42 @@ def _logit(p: float) -> float:
     return float(np.log(p / (1 - p)))
 
 
-def features(q_tok: float, entropy: float, belief: float, depth: int) -> np.ndarray:
-    return np.array([1.0, _logit(q_tok), entropy, belief - 0.5, min(depth, 16) / 8.0])
+N_FEATURES = 6
+
+
+def features(
+    q_tok: float, entropy: float, belief: float, depth: int, top: bool = False
+) -> np.ndarray:
+    """[bias, logit q, entropy, belief, depth, is-drafter-top-1].
+
+    The top-1 indicator matters for greedy decoding, where the target accepts exactly its
+    arg max: a drafter's favourite is often right even when the drafter is unsure.
+    """
+    return np.array(
+        [1.0, _logit(q_tok), entropy, belief - 0.5, min(depth, 16) / 8.0, 1.0 if top else 0.0]
+    )
 
 
 @dataclass
 class OnlineLogisticCalibrator:
     """Logistic regression trained by online gradient steps (AdaGrad step sizes).
 
-    The initial weights encode the prior "acceptance ~= draft probability", which is
-    exactly right when draft and target agree, so the builder is sensible from round one.
+    The initial weights encode the prior "acceptance ~= draft probability, a little higher
+    for the drafter's top token", which is about right when draft and target agree, so the
+    builder is sensible from round one.
     """
 
     lr: float = 0.3
     l2: float = 1e-4
     clip_lo: float = 0.01
     clip_hi: float = 0.999
-    prior: tuple[float, ...] = (0.0, 1.0, 0.0, 0.0, 0.0)
+    # acceptance ~= draft probability, nudged up for the drafter's favourite token
+    prior: tuple[float, ...] = (0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
 
     def __post_init__(self) -> None:
-        self.w = np.array(self.prior, dtype=np.float64)
-        self._g2 = np.full(5, 1e-2)
+        w = list(self.prior)[:N_FEATURES]
+        self.w = np.array(w + [0.0] * (N_FEATURES - len(w)), dtype=np.float64)
+        self._g2 = np.full(N_FEATURES, 1e-2)
         self.n = 0
 
     def predict_x(self, x: np.ndarray) -> float:
@@ -50,9 +65,14 @@ class OnlineLogisticCalibrator:
         return float(min(max(p, self.clip_lo), self.clip_hi))
 
     def predict(
-        self, q_tok: float, entropy: float = 0.0, belief: float = 0.5, depth: int = 1
+        self,
+        q_tok: float,
+        entropy: float = 0.0,
+        belief: float = 0.5,
+        depth: int = 1,
+        top: bool = False,
     ) -> float:
-        return self.predict_x(features(q_tok, entropy, belief, depth))
+        return self.predict_x(features(q_tok, entropy, belief, depth, top))
 
     def update_x(self, x: np.ndarray, accepted: bool) -> None:
         p = 1.0 / (1.0 + np.exp(-np.clip(float(self.w @ x), -30, 30)))
@@ -62,9 +82,15 @@ class OnlineLogisticCalibrator:
         self.n += 1
 
     def update(
-        self, q_tok: float, entropy: float, belief: float, depth: int, accepted: bool
+        self,
+        q_tok: float,
+        entropy: float,
+        belief: float,
+        depth: int,
+        accepted: bool,
+        top: bool = False,
     ) -> None:
-        self.update_x(features(q_tok, entropy, belief, depth), accepted)
+        self.update_x(features(q_tok, entropy, belief, depth, top), accepted)
 
     def state(self) -> dict:
         return {"w": self.w.tolist(), "n": self.n}

@@ -31,15 +31,21 @@ server's POLICY) plus the drafter evaluation needed to expand it. `λ(b)` is the
 expected in the current regime belief `b`, tracked separately for easy and hard text. Using a
 state-dependent λ instead of the average is the preprint's correction: a single threshold
 over-drafts in easy text (Garg and Soni, §5 and §8.1). Acceptance probabilities come from an
-online logistic calibrator per drafter (features: draft probability, entropy, belief, depth).
+online logistic calibrator per drafter (features: draft probability, entropy, belief, depth,
+and whether the token is the drafter's favourite — under greedy decoding the target accepts
+exactly its arg max, so a drafter's top choice is often right even when the drafter is unsure).
 
 ## A3. Speculating on the speculation — `client/generation.py`, `guess_outcomes`
 
 While tree *k* is in flight, the client enumerates the most likely outcomes of verifying it
-(accepted path to node *n* followed by a non-child token *y*, probability ≈
-`path_value(n) · P(y)`) and sends conditional trees built on them, tagged with the chain hash
+(accepted path to node *n*, rejection of all of *n*'s children, then a non-child token *y*:
+probability ≈ `(path_value(n) − Σ path_value(children)) · P(y | no child)`) and sends conditional trees built on them, tagged with the chain hash
 of the assumed sequence. The server checks the hash before any model work. A hit hides a
-full round trip; a miss costs a stale verdict. Conditional trees can chain (`depends_on`).
+full round trip; a miss costs a stale verdict and some idle device time. A guess is sent only
+when its probability, corrected by the observed hit rate, clears a floor (5% by default).
+Conditional trees can chain (`depends_on`). Pipelining pays when outcomes are predictable
+(easy text, copying); with wide trees the outcome mass is spread thin, and the gate keeps
+the client from wasting effort.
 
 ## A4. Load-aware server policy — `algorithms/policy.py`
 
@@ -53,7 +59,8 @@ price clients use.
 
 Contextual Thompson sampling over arms `{none, neural, lookup, mix}` (plus a structured-output
 drafter mixed in when a JSON schema is given). The decision is made before drafting from free
-signals (regime belief, copy rate, mode). The reward is round throughput, so an accurate but
+signals (regime belief, copy rate, mode). Arms that cannot propose anything at this position
+(the lookup drafter with no n-gram match) are masked first, since checking costs nothing. The reward is round throughput, so an accurate but
 slow drafter loses to cheaper ones on slow devices — the preprint's finding that draft cost,
 not acceptance, decides on commodity hardware. Context statistics fall back to pooled
 statistics until a context has enough data.

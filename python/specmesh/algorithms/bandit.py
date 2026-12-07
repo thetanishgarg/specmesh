@@ -64,23 +64,39 @@ class ThompsonBandit:
             self.stats[key] = _Stats()
         return self.stats[key]
 
-    def choose(self, ctx: Hashable, allowed: Sequence[str] | None = None) -> str:
+    def choose(
+        self,
+        ctx: Hashable,
+        allowed: Sequence[str] | None = None,
+        known: dict[str, float] | None = None,
+    ) -> str:
+        """Pick an arm. ``known`` gives arms whose expected reward is computed, not learned.
+
+        The ``none`` arm is the usual example: one token per round, so its throughput is
+        one over the round's transport and server time, which every other arm's rounds
+        already measure. Known arms are never explored.
+        """
+        known = known or {}
         arms = [a for a in self.arms if allowed is None or a in allowed] or self.arms
+        learned = [a for a in arms if a not in known]
         # try every arm a few times overall; then use the context's own statistics once it
         # has enough of them, and the pooled statistics until then (no per-context
         # re-exploration, which would cost a full sweep of arms in every context)
-        for a in arms:
+        for a in learned:
             if self._s(None, a).n < self.min_trials:
                 self.pulls[a] += 1
                 return a
-        if any(self._s(ctx, a).n < self.min_trials for a in arms):
+        if any(self._s(ctx, a).n < self.min_trials for a in learned):
             ctx = None
-        scale = max(abs(self._s(ctx, a).mean) for a in arms) or 1.0
+        scale = max([abs(self._s(ctx, a).mean) for a in learned] + [1e-9]) or 1.0
         prior_var = (0.5 * scale) ** 2
         best, best_v = arms[0], -np.inf
         for a in arms:
-            s = self._s(ctx, a)
-            v = self.rng.normal(s.mean, np.sqrt(s.var(prior_var) / max(s.n, 1.0)))
+            if a in known:
+                v = known[a]
+            else:
+                s = self._s(ctx, a)
+                v = self.rng.normal(s.mean, np.sqrt(s.var(prior_var) / max(s.n, 1.0)))
             if v > best_v:
                 best, best_v = a, v
         self.pulls[best] += 1

@@ -23,7 +23,11 @@ class ToyBackend(TargetBackend):
         *,
         step_base_s: float = 0.0,
         step_per_node_s: float = 0.0,
+        modelled_time: bool = False,
     ) -> None:
+        """``modelled_time``: make each step take exactly the modelled time (sleeping only
+        for what the toy computation did not already use), as a GPU step would."""
+        self.modelled_time = modelled_time
         self.lm = ToyLM(spec)
         self.vocab_size = spec.vocab_size
         self.eos_token_ids = (spec.eos_token,)
@@ -47,8 +51,13 @@ class ToyBackend(TargetBackend):
         return TargetScores(root, nodes)
 
     def score_batch(self, items: list[tuple[BackendState, DraftTree]]) -> list[TargetScores]:
+        t0 = time.perf_counter()
         out = [self.score(s, t) for s, t in items]
         if self.step_base_s or self.step_per_node_s:
             n = sum(len(t) + 1 for _, t in items)
-            time.sleep(self.step_base_s + self.step_per_node_s * n)
+            model = self.step_base_s + self.step_per_node_s * n
+            if self.modelled_time:
+                model -= time.perf_counter() - t0
+            if model > 0:
+                time.sleep(model)
         return out
