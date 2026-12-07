@@ -1,0 +1,67 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "specmesh"
+dynamic = ["version"]
+description = "Serve more users per GPU: client devices draft tokens, the server verifies them losslessly."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Tanish Garg" }, { name = "Ananya Soni" }]
+keywords = ["llm", "inference", "speculative decoding", "vllm", "edge"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: Apache Software License",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["numpy>=1.26", "aiohttp>=3.9"]
+
+[project.optional-dependencies]
+hf = ["torch>=2.2", "transformers>=4.45"]
+learn = ["torch>=2.2", "transformers>=4.45", "peft>=0.10"]
+server = ["torch>=2.2", "transformers>=4.45"]
+vllm = ["vllm>=0.10"]
+mlx = ["mlx>=0.18", "mlx-lm>=0.18"]
+llamacpp = ["llama-cpp-python>=0.3"]
+replay = ["scipy>=1.11"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6", "ruff>=0.5", "mypy>=1.10", "scipy>=1.11"]
+
+[project.scripts]
+specmesh = "specmesh.cli:main"
+
+[project.entry-points."vllm.general_plugins"]
+specmesh = "specmesh.vllm_plugin:register"
+
+[project.urls]
+Homepage = "https://github.com/thetanishgarg/specmesh"
+
+[tool.setuptools.dynamic]
+version = { attr = "specmesh._version.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["specmesh*"]
+
+[tool.setuptools.package-data]
+specmesh = ["server/static/*", "py.typed"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["slow: long-running statistical tests", "torch: needs torch + transformers"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "SIM108"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = false
+check_untyped_defs = true

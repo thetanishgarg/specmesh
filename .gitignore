@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+target/
+node_modules/
+web/**/dist/
+*.db
+.DS_Store
+.terraform/
+*.tfstate*
