@@ -15,3 +15,5 @@ web/**/dist/
 .DS_Store
 .terraform/
 *.tfstate*
+web/apps/demo/dist/
+web/packages/specmesh-web/dist/

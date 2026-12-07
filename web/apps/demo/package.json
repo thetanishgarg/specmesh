@@ -1,0 +1,15 @@
+{
+  "name": "specmesh-demo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --outfile=dist/main.js --external:@huggingface/transformers && cp index.html dist/index.html"
+  },
+  "dependencies": {
+    "@specmesh/web": "1.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

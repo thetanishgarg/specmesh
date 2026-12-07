@@ -277,20 +277,24 @@ async def test_openai_api_chat_and_completions(tmp_path) -> None:
 
 
 async def test_lookup_drafting_accelerates_copying(tmp_path) -> None:
-    """A prompt that the target copies is drafted by the server-side lookup drafter."""
+    """When the output repeats text from the prompt, lookup drafts are accepted."""
     server = await start(tmp_path)
     try:
         conn = await WSConnection(str(server.make_url("/"))).connect()
         ds = DraftSession(None, use_lookup=True, bandit_seed=0)
-        # make the prompt the target's own greedy continuation, so output repeats it
+        lm = ToyLM(SPEC)
         seed = [11, 12]
-        cont = plain_greedy(seed, 80)
-        prompt = seed + cont[:60]
-        gen = Generation(
-            conn, ds, SamplingParams(temperature=0.0, max_tokens=60), prompt_tokens=prompt
-        )
+        ref = plain_greedy(seed, 120)
+        # find a prefix after which the regime is back to its starting state, so repeating
+        # the start of the text makes the target repeat what followed it
+        a = next(seed + ref[:k] for k in range(40, 120) if lm.regime(seed + ref[:k]) == 0)
+        prompt = a + seed + ref[:20]
+        gen = Generation(conn, ds, SamplingParams(temperature=0.0, max_tokens=40), prompt_tokens=prompt)
         out = await gen.run()
-        assert out == plain_greedy(prompt, 60)
+        assert out == plain_greedy(prompt, 40)
+        assert out[:20] == ref[20:40]  # the target really is copying
+        assert gen.accepted >= 10
+        assert gen.rounds < 30
         await conn.close()
     finally:
         await server.close()

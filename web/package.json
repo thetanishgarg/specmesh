@@ -1,0 +1,10 @@
+{
+  "name": "specmesh-web-workspace",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "build": "npm run build -w @specmesh/web && npm run build -w specmesh-demo",
+    "test": "npm test -w @specmesh/web",
+    "typecheck": "npm run typecheck -w @specmesh/web"
+  }
+}

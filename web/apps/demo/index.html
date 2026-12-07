@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpecMesh Live Demo</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#f7f6f2; --panel:#fff; --ink:#1c1c1a; --muted:#6c6b65; --rule:#e2e0d9; --accent:#2f6fde; --good:#1f8a5b;
+          --mono: ui-monospace, "SF Mono", Menlo, monospace; --sans: -apple-system, "Inter", "Segoe UI", sans-serif; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111110; --panel:#1a1a19; --ink:#ecebe6; --muted:#9b9a91; --rule:#2c2c2a; --accent:#6b9cff; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 var(--sans); }
+  main { max-width: 880px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing:-0.01em; }
+  p.lede { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
+  input, textarea, select { width:100%; font: inherit; padding: 8px 10px; border:1px solid var(--rule); border-radius:8px; background: transparent; color: inherit; }
+  textarea { min-height: 80px; resize: vertical; }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+  @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
+  button { font: inherit; font-weight: 600; padding: 9px 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .stats { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap:10px; }
+  .stat .k { font-size:12px; color:var(--muted); }
+  .stat .v { font-size:24px; font-weight:650; font-variant-numeric: tabular-nums; }
+  .stat.hero .v { color: var(--good); }
+  #out { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; min-height: 120px; }
+  .tok-d { background: color-mix(in srgb, var(--good) 22%, transparent); border-radius: 3px; }
+  .note { font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Your GPU drafts. The server only verifies.</h1>
+  <p class="lede">This page connects to a SpecMesh server, drafts tokens on your device, and streams the verified answer. Highlighted tokens were drafted here and accepted; every token is identical to what the server's model alone would produce.</p>
+  <div class="card">
+    <div class="row">
+      <div><label for="url">Server</label><input id="url" value="ws://localhost:8642"></div>
+      <div><label for="drafter">Drafter on this device</label>
+        <select id="drafter">
+          <option value="lookup">Prompt lookup (no download)</option>
+          <option value="transformers">Small model via transformers.js (WebGPU)</option>
+        </select>
+      </div>
+    </div>
+    <div style="margin-top:12px" id="modelRow" hidden><label for="model">Draft model (same tokenizer as the server's model)</label><input id="model" value="onnx-community/Qwen2.5-0.5B-Instruct"></div>
+    <div style="margin-top:12px"><label for="prompt">Prompt</label><textarea id="prompt">Explain speculative decoding in three sentences.</textarea></div>
+    <div style="margin-top:12px; display:flex; gap:10px; align-items:center">
+      <button id="go">Generate</button><span class="note" id="status">Not connected</span>
+    </div>
+  </div>
+  <div class="card stats">
+    <div class="stat hero"><div class="k">Tokens your device drafted and the server accepted</div><div class="v" id="acc">0</div></div>
+    <div class="stat"><div class="k">Tokens per verification round</div><div class="v" id="tpr">–</div></div>
+    <div class="stat"><div class="k">Tokens per second</div><div class="v" id="tps">–</div></div>
+    <div class="stat"><div class="k">Drafts sent</div><div class="v" id="sent">0</div></div>
+  </div>
+  <div class="card"><div id="out"></div></div>
+  <p class="note">Toy servers (<code>specmesh serve --backend toy</code>) stream token ids; real models stream text when a matching tokenizer loads.</p>
+</main>
+<script type="module" src="./main.js"></script>
+</body>
+</html>
