@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpecMesh Dashboard</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a64; --rule: #e3e1da;
+    --accent: #2f6fde; --good: #1f8a5b; --warn: #b7791f;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #121211; --panel: #1b1b1a; --ink: #ecebe6; --muted: #9a998f; --rule: #2c2c2a; --accent: #6b9cff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+  header { display: flex; align-items: baseline; gap: 12px; padding: 20px 24px 8px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 18px; letter-spacing: -0.01em; }
+  .meta { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); display: inline-block; margin-right: 6px; }
+  .dot.off { background: #c4442f; }
+  main { padding: 8px 24px 32px; max-width: 1200px; }
+  .hero { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 20px; margin-bottom: 16px; }
+  .hero .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+  .hero .big { font-size: 40px; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .hero .sub { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
+  .tile { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 14px 16px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  .tile .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  section { margin-top: 20px; }
+  h2 { font-size: 13px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; margin: 0 0 8px; }
+  canvas { width: 100%; height: 140px; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+  td, th { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SpecMesh</h1>
+  <span class="meta"><span id="dot" class="dot off"></span><span id="model">connecting…</span></span>
+</header>
+<main>
+  <div class="hero">
+    <div class="label">Target steps saved by client drafting</div>
+    <div class="big" id="saved">0</div>
+    <div class="sub"><span id="tpr">1.00</span> tokens per verification round · every token verified losslessly</div>
+  </div>
+  <div class="grid">
+    <div class="tile"><div class="k">Active sessions</div><div class="v" id="sessions">0</div></div>
+    <div class="tile"><div class="k">Tokens / second (10 s)</div><div class="v" id="tps">0</div></div>
+    <div class="tile"><div class="k">Acceptance per draft node</div><div class="v" id="acc">0%</div></div>
+    <div class="tile"><div class="k">Mean step</div><div class="v" id="step">0 ms</div></div>
+    <div class="tile"><div class="k">p95 step</div><div class="v" id="p95">0 ms</div></div>
+    <div class="tile"><div class="k">Verify budget (nodes/step)</div><div class="v" id="budget">0</div></div>
+    <div class="tile"><div class="k">Conditional rounds</div><div class="v" id="cond">0</div></div>
+    <div class="tile"><div class="k">Bytes per token</div><div class="v" id="bpt">0</div></div>
+  </div>
+  <section>
+    <h2>Tokens per round</h2>
+    <canvas id="chart" width="1100" height="140"></canvas>
+  </section>
+  <section>
+    <h2>Acceptance by drafter</h2>
+    <table><thead><tr><th>Drafter id</th><th>Accepted / proposed</th></tr></thead><tbody id="drafters"></tbody></table>
+  </section>
+</main>
+<script>
+const hist = [];
+const $ = (id) => document.getElementById(id);
+const fmt = (x, d = 0) => Number(x).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+function draw() {
+  const c = $("chart"), ctx = c.getContext("2d");
+  const W = c.width, H = c.height, pad = 24;
+  ctx.clearRect(0, 0, W, H);
+  if (hist.length < 2) return;
+  const max = Math.max(2, ...hist) * 1.1;
+  const css = getComputedStyle(document.documentElement);
+  ctx.strokeStyle = css.getPropertyValue("--rule"); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(pad, H - pad); ctx.lineTo(W - 8, H - pad); ctx.stroke();
+  ctx.fillStyle = css.getPropertyValue("--muted"); ctx.font = "11px sans-serif";
+  ctx.fillText(fmt(max, 1), 2, 12); ctx.fillText("1.0", 2, H - pad - (1 / max) * (H - 2 * pad) + 4);
+  ctx.strokeStyle = css.getPropertyValue("--accent"); ctx.lineWidth = 2; ctx.beginPath();
+  hist.forEach((v, i) => {
+    const x = pad + (i / (hist.length - 1)) * (W - pad - 8);
+    const y = H - pad - (v / max) * (H - 2 * pad);
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+}
+async function tick() {
+  try {
+    const r = await fetch("/api/stats"); const s = await r.json();
+    $("dot").className = "dot"; $("model").textContent = `${s.model} · v${s.version}`;
+    $("saved").textContent = fmt(s.target_steps_saved);
+    $("tpr").textContent = fmt(s.tokens_per_round, 2);
+    $("sessions").textContent = fmt(s.active_sessions);
+    $("tps").textContent = fmt(s.tokens_per_second, 1);
+    $("acc").textContent = fmt(100 * s.acceptance_per_node, 1) + "%";
+    $("step").textContent = fmt(s.mean_step_ms, 1) + " ms";
+    $("p95").textContent = fmt(s.p95_step_ms, 1) + " ms";
+    $("budget").textContent = fmt(s.budget);
+    $("cond").textContent = fmt(s.conditional_rounds);
+    $("bpt").textContent = fmt(s.bytes_per_token, 1);
+    hist.push(s.tokens_per_round); if (hist.length > 120) hist.shift();
+    const rows = Object.entries(s.acceptance_by_drafter || {}).map(([k, v]) => `<tr><td>${k}</td><td>${fmt(100 * v, 1)}%</td></tr>`);
+    $("drafters").innerHTML = rows.join("") || '<tr><td colspan="2">No drafts yet</td></tr>';
+    draw();
+  } catch (e) { $("dot").className = "dot off"; }
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

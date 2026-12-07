@@ -111,6 +111,7 @@ class JsonObjectScanner:
 
 class StructuredDrafter(SparseDrafter):
     name = "structured"
+    calibration_prior = (1.5, 0.0, 0.0, 0.0, 0.0)  # fixed text is usually right
 
     def __init__(self, tokenizer: TextTokenizer, keys: Sequence[str], drafter_id: int = 3) -> None:
         super().__init__()

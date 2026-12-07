@@ -14,6 +14,7 @@ from specmesh.algorithms.tree_builder import (
     ThroughputTracker,
     TreeBuilder,
     guess_assumption,
+    guess_outcomes,
 )
 from specmesh.drafters import LookupDrafter, MixtureDrafter, ToyDrafter, ToyLM, ToySpec
 from specmesh.sampling import SamplingParams, process_logits
@@ -101,6 +102,9 @@ def test_guess_assumption_follows_best_path() -> None:
     drafter = ToyDrafter(SPEC, noise=0.2)
     built = b.build([3, 4], drafter, GREEDY, lam=5.0, belief=0.5, cost=CostModel())
     g = guess_assumption(built, [3, 4], drafter, GREEDY, b.calib, min_prob=0.0)
+    outs = guess_outcomes(built, [3, 4], drafter, GREEDY, b.calib, k=3, min_prob=0.0)
+    assert len(outs) == 3 and outs[0][1] >= outs[1][1] >= outs[2][1]
+    assert len({tuple(t) for t, _ in outs}) == 3
     assert g is not None
     toks, prob = g
     assert 0 < prob <= 1 and len(toks) >= 1

@@ -37,9 +37,10 @@ class OnlineLogisticCalibrator:
     l2: float = 1e-4
     clip_lo: float = 0.01
     clip_hi: float = 0.999
+    prior: tuple[float, ...] = (0.0, 1.0, 0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
-        self.w = np.array([0.0, 1.0, 0.0, 0.0, 0.0])
+        self.w = np.array(self.prior, dtype=np.float64)
         self._g2 = np.full(5, 1e-2)
         self.n = 0
 

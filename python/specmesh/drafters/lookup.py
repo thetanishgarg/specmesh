@@ -19,6 +19,8 @@ from .base import SparseDrafter
 
 class LookupDrafter(SparseDrafter):
     name = "lookup"
+    # one-hot proposals carry no confidence signal: start at ~50% and learn from verdicts
+    calibration_prior = (0.0, 0.0, 0.0, 0.0, 0.0)
 
     def __init__(self, max_ngram: int = 4, min_ngram: int = 1, drafter_id: int = 2) -> None:
         super().__init__()

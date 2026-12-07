@@ -102,6 +102,7 @@ class BuiltTree:
     expected_accepted: float = 0.0
     lam: float = 0.0
     belief: float = 0.5
+    calib: OnlineLogisticCalibrator | None = None
     # node -> context-free cache of the drafter distribution at that node (for pipelining)
     node_dists: dict[int, SparseDist] = field(default_factory=dict)
 
@@ -113,8 +114,20 @@ class TreeBuilder:
         limits: BuildLimits | None = None,
     ) -> None:
         self.calib = calibrator or OnlineLogisticCalibrator()
+        self.calibrators: dict[int, OnlineLogisticCalibrator] = {}
         self.limits = limits or BuildLimits()
         self._counter = itertools.count()
+        self._cal = self.calib
+
+    def calib_for(self, drafter: Drafter) -> OnlineLogisticCalibrator:
+        """One calibrator per drafter: their confidence scales mean different things."""
+        did = drafter.drafter_id
+        if did not in self.calibrators:
+            prior = getattr(drafter, "calibration_prior", None)
+            self.calibrators[did] = (
+                OnlineLogisticCalibrator(prior=tuple(prior)) if prior else OnlineLogisticCalibrator()
+            )
+        return self.calibrators[did]
 
     # ------------------------------------------------------------------ build
     def build(
@@ -131,6 +144,7 @@ class TreeBuilder:
         lim = limits or self.limits
         t0 = time.perf_counter()
         evals0 = drafter.evals
+        self._cal = self.calib_for(drafter)
         if params.greedy:
             built = self._build_greedy(list(context), drafter, params, lam, belief, cost, lim, t0)
         else:
@@ -139,6 +153,7 @@ class TreeBuilder:
         built.evals = drafter.evals - evals0
         built.lam = lam
         built.belief = belief
+        built.calib = self._cal
         built.expected_accepted = float(sum(n.path_value for n in built.tree.nodes))
         if built.evals:
             cost.update_eval(built.seconds / built.evals)
@@ -171,7 +186,7 @@ class TreeBuilder:
             i = tree.add(parent, tok, drafter=drafter.drafter_id, est_accept=est, path_value=value)
             out.feats.append(feat)
             depth = tree.nodes[i].depth
-            if depth >= lim.max_depth or value * self.calib.clip_hi < expand_bar:
+            if depth >= lim.max_depth or value * self._cal.clip_hi < expand_bar:
                 continue
             q_i = self._dist(drafter, ctx + tree.path_tokens(i), params)
             if q_i is None:
@@ -186,7 +201,7 @@ class TreeBuilder:
         for k in order:
             tok, qp = q.tokens[int(k)], q.probs[int(k)]
             feat = features(qp, ent, belief, depth)
-            est = self.calib.predict_x(feat)
+            est = self._cal.predict_x(feat)
             heapq.heappush(heap, (-(value * est), next(self._counter), parent, tok, est, feat))
 
     def _build_sampled(self, ctx, drafter, params, lam, belief, cost, lim, t0) -> BuiltTree:
@@ -205,7 +220,7 @@ class TreeBuilder:
             depth = 0 if node < 0 else tree.nodes[node].depth
             if depth >= lim.max_depth or len(tree) + m > lim.max_nodes:
                 continue
-            if value * self.calib.clip_hi < expand_bar + lam * cost.t_vnode:
+            if value * self._cal.clip_hi < expand_bar + lam * cost.t_vnode:
                 break
             q = self._dist(drafter, ctx + (tree.path_tokens(node) if node >= 0 else []), params)
             if q is None:
@@ -213,7 +228,7 @@ class TreeBuilder:
             out.node_dists[node] = q
             ent = q.entropy()
             ests = [
-                self.calib.predict_x(features(p, ent, belief, depth + 1)) for p in q.probs
+                self._cal.predict_x(features(p, ent, belief, depth + 1)) for p in q.probs
             ]
             single = float(np.dot(q.probs, ests))  # E_q[acceptance of one draw]
             p_any = 1.0 - (1.0 - single) ** m
@@ -264,9 +279,70 @@ class TreeBuilder:
         return per_node, path
 
     def learn(self, built: BuiltTree, per_node: list[tuple[int, bool]]) -> None:
+        cal = built.calib or self.calib
         for node, ok in per_node:
             if node < len(built.feats):
-                self.calib.update_x(built.feats[node], ok)
+                cal.update_x(built.feats[node], ok)
+
+
+def guess_outcomes(
+    built: BuiltTree,
+    context: Sequence[int],
+    drafter: Drafter,
+    params: SamplingParams,
+    calib: OnlineLogisticCalibrator,
+    *,
+    k: int = 1,
+    min_prob: float = 0.05,
+    max_fresh_evals: int = 2,
+) -> list[tuple[list[int], float]]:
+    """The ``k`` most likely outcomes of verifying ``built`` (algorithm A3).
+
+    An outcome is the token list the server will append: the accepted path to some node
+    ``n`` followed by the target's next token ``y``. Its probability is about
+    ``path_value(n) * P(target emits y after n)``, where ``y`` cannot be one of ``n``'s
+    children (a child would have been accepted and the path would continue). Each outcome
+    is a candidate assumption for a conditional tree.
+    """
+    calib = built.calib or calib
+    tree = built.tree
+    cmap = tree.children_map()
+    cands = sorted(
+        [(-1, 1.0)] + [(i, n.path_value) for i, n in enumerate(tree.nodes)],
+        key=lambda x: -x[1],
+    )
+    found: list[tuple[list[int], float]] = []
+    fresh = 0
+
+    def kth_best() -> float:
+        return sorted((p for _, p in found), reverse=True)[k - 1] if len(found) >= k else 0.0
+
+    for node, pv in cands:
+        if pv * calib.clip_hi <= max(kth_best(), min_prob):
+            break
+        q = built.node_dists.get(node)
+        path = tree.path_tokens(node) if node >= 0 else []
+        if q is None:
+            if fresh >= max_fresh_evals:
+                continue
+            fresh += 1
+            try:
+                q = drafter.dist(list(context) + path, params)
+            except LookupError:
+                continue
+            built.node_dists[node] = q
+        kids = {tree.nodes[c].token for c in cmap.get(node, [])}
+        ent = q.entropy()
+        taken = 0
+        for tok, qp in sorted(zip(q.tokens, q.probs, strict=True), key=lambda x: -x[1]):
+            if tok in kids:
+                continue
+            found.append(([*path, tok], pv * calib.predict(qp, ent, 0.5, len(path) + 1)))
+            taken += 1
+            if taken >= 2:
+                break
+    found.sort(key=lambda x: -x[1])
+    return [f for f in found[:k] if f[1] >= min_prob]
 
 
 def guess_assumption(
@@ -275,31 +351,8 @@ def guess_assumption(
     drafter: Drafter,
     params: SamplingParams,
     calib: OnlineLogisticCalibrator,
-    min_prob: float = 0.2,
+    min_prob: float = 0.05,
 ) -> tuple[list[int], float] | None:
-    """The most likely outcome of verifying ``built`` (algorithm A3).
-
-    Follows the highest-value child from the root to a leaf and guesses the token the
-    target appends after it. Returns the assumed appended tokens and their probability, or
-    ``None`` when the outcome is too uncertain to be worth a conditional tree.
-    """
-    tree = built.tree
-    cmap = tree.children_map()
-    cur = -1
-    prob = 1.0
-    while cmap.get(cur):
-        cur = max(cmap[cur], key=lambda c: tree.nodes[c].path_value)
-        prob = tree.nodes[cur].path_value
-    path = tree.path_tokens(cur) if cur >= 0 else []
-    q = built.node_dists.get(cur)
-    if q is None:
-        try:
-            q = drafter.dist(list(context) + path, params)
-        except LookupError:
-            return None
-    tok, qp = q.top()
-    est = calib.predict(qp, q.entropy(), 0.5, len(path) + 1)
-    prob *= est
-    if prob < min_prob:
-        return None
-    return [*path, tok], prob
+    """The single most likely outcome, or ``None`` below ``min_prob``."""
+    out = guess_outcomes(built, context, drafter, params, calib, k=1, min_prob=min_prob)
+    return out[0] if out else None

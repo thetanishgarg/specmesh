@@ -1,0 +1,325 @@
+"""The SpecMesh server: SMP/1 over WebSocket, an OpenAI-compatible API, metrics, dashboard.
+
+Routes
+------
+``GET  /smp``                  SMP/1 WebSocket for SpecMesh clients (drafting devices)
+``POST /v1/chat/completions``  OpenAI-compatible (server-side lookup drafting)
+``POST /v1/completions``
+``GET  /v1/models``
+``GET  /metrics``              Prometheus text exposition
+``GET  /api/stats``            JSON snapshot for the dashboard
+``GET  /dashboard``            live operator dashboard
+``GET  /healthz``              liveness
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import uuid
+from dataclasses import dataclass
+from importlib import resources
+from typing import Any
+
+from aiohttp import WSMsgType, web
+
+from .._version import __version__
+from ..algorithms.policy import PolicyController
+from ..backends.base import TargetBackend
+from ..client.connection import LoopbackConnection
+from ..client.generation import DraftSession, Generation
+from ..protocol import (
+    Control,
+    DraftTreeMsg,
+    FrameType,
+    HeartbeatMsg,
+    Message,
+    ProtocolError,
+    control,
+    decode,
+    encode,
+)
+from ..sampling import SamplingParams
+from ..tokenizers import Tokenizer
+from .auth import KeyInfo, KeyStore
+from .engine import Engine, EngineError
+from .metrics import Metrics
+from .openai_api import GenHandle, GenRequest, add_openai_routes, generation_handle
+
+log = logging.getLogger("specmesh.server")
+
+
+@dataclass
+class ServerConfig:
+    host: str = "0.0.0.0"
+    port: int = 8642
+    require_auth: bool = False
+    keys_db: str = "specmesh.db"
+    target_step_ms: float = 50.0
+    max_nodes_per_session: int = 128
+    max_depth: int = 16
+    max_inflight: int = 3
+    max_context: int = 32768
+    default_max_tokens: int = 256
+    cors: bool = True
+    hello_timeout: float = 10.0
+
+
+ENGINE: web.AppKey[Engine] = web.AppKey("engine", Engine)
+
+
+def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig | None = None) -> web.Application:
+    cfg = cfg or ServerConfig()
+    metrics = Metrics()
+    policy = PolicyController(
+        target_step_s=cfg.target_step_ms / 1000,
+        max_nodes_per_session=cfg.max_nodes_per_session,
+        max_depth=cfg.max_depth,
+    )
+    engine = Engine(
+        backend,
+        tokenizer,
+        policy=policy,
+        metrics=metrics,
+        max_inflight=cfg.max_inflight,
+        max_context=cfg.max_context,
+    )
+    keys = KeyStore(cfg.keys_db) if cfg.require_auth else None
+    loop_conn = LoopbackConnection(engine, conn_id="openai")
+    server_ds = DraftSession(None, tokenizer=tokenizer, pipelining=False, use_lookup=True)
+
+    @web.middleware
+    async def cors_mw(request: web.Request, handler):  # type: ignore[no-untyped-def]
+        if request.method == "OPTIONS":
+            resp: web.StreamResponse = web.Response()
+        else:
+            resp = await handler(request)
+        if cfg.cors and not resp.prepared:
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+            resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        return resp
+
+    app = web.Application(middlewares=[cors_mw], client_max_size=8 << 20)
+    app[ENGINE] = engine
+
+    def key_from_request(request: web.Request) -> str | None:
+        h = request.headers.get("Authorization", "")
+        if h.lower().startswith("bearer "):
+            return h[7:].strip()
+        return request.query.get("api_key")
+
+    def check_key(key: str | None) -> KeyInfo | None:
+        if keys is None:
+            return KeyInfo("anonymous", 10**9)
+        info = keys.check(key)
+        if info is None:
+            return None
+        return info if keys.allow(info) else KeyInfo("__rate_limited__", 0)
+
+    async def http_auth(request: web.Request) -> None:
+        info = check_key(key_from_request(request))
+        if info is None:
+            raise web.HTTPUnauthorized(text='{"error":{"message":"invalid API key"}}', content_type="application/json")
+        if info.name == "__rate_limited__":
+            raise web.HTTPTooManyRequests(text='{"error":{"message":"rate limit"}}', content_type="application/json")
+        metrics.http_requests += 1
+
+    # ------------------------------------------------------------------ OpenAI (loopback)
+    async def generate(req: GenRequest) -> GenHandle:
+        gen = Generation(
+            loop_conn,
+            server_ds,
+            req.params,
+            messages=req.messages,
+            prompt=req.prompt,
+            json_keys=req.json_keys,
+        )
+        return generation_handle(gen)
+
+    add_openai_routes(
+        app,
+        generate=generate,
+        tokenizer=tokenizer,
+        model_name=backend.model_id,
+        auth=http_auth,
+        default_max_tokens=cfg.default_max_tokens,
+    )
+
+    # ------------------------------------------------------------------ SMP/1 WebSocket
+    async def smp(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse(max_msg_size=4 << 20, heartbeat=30)
+        await ws.prepare(request)
+        conn_id = uuid.uuid4().hex[:12]
+        outq: asyncio.Queue[Message] = asyncio.Queue()
+
+        async def writer() -> None:
+            while True:
+                m = await outq.get()
+                data = encode(m)
+                metrics.bytes_out += len(data)
+                await ws.send_bytes(data)
+
+        wtask = asyncio.create_task(writer())
+        out = outq.put_nowait
+        authed = False
+        try:
+            try:
+                first = await ws.receive(timeout=cfg.hello_timeout)
+            except asyncio.TimeoutError:
+                await ws.close(code=4000, message=b"hello timeout")
+                return ws
+            if first.type != WSMsgType.BINARY:
+                await ws.close(code=4001, message=b"expected HELLO")
+                return ws
+            try:
+                hello = decode(first.data)
+            except ProtocolError:
+                hello = None
+            if not (isinstance(hello, Control) and hello.type == FrameType.HELLO):
+                out(control(FrameType.ERROR, code="bad_hello", message="first frame must be HELLO"))
+                await asyncio.sleep(0.05)
+                await ws.close(code=4001)
+                return ws
+            info = check_key(hello.body.get("api_key"))
+            if info is None or info.name == "__rate_limited__":
+                out(control(FrameType.ERROR, code="unauthorized", message="invalid API key or rate limited"))
+                await asyncio.sleep(0.05)
+                await ws.close(code=4003)
+                return ws
+            authed = True
+            out(
+                control(
+                    FrameType.WELCOME,
+                    session=conn_id,
+                    protocol=1,
+                    server_version=__version__,
+                    model=backend.model_id,
+                    tokenizer=tokenizer.fingerprint,
+                    vocab_size=backend.vocab_size,
+                    eos_token_ids=list(tokenizer.eos_token_ids),
+                )
+            )
+            out(engine.policy_for())
+            async for m in ws:
+                if m.type != WSMsgType.BINARY:
+                    if m.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                        break
+                    continue
+                metrics.bytes_in += len(m.data)
+                try:
+                    msg = decode(m.data)
+                except ProtocolError as e:
+                    out(control(FrameType.ERROR, code="protocol", message=str(e)))
+                    continue
+                await _handle(msg, conn_id, out)
+        finally:
+            engine.close_conn(conn_id)
+            # let queued frames flush briefly
+            for _ in range(20):
+                if outq.empty():
+                    break
+                await asyncio.sleep(0.005)
+            wtask.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await wtask
+            if not authed:
+                log.info("connection %s closed before HELLO", conn_id)
+        return ws
+
+    async def _handle(msg: Message, conn_id: str, out) -> None:  # type: ignore[no-untyped-def]
+        if isinstance(msg, DraftTreeMsg):
+            try:
+                engine.submit(conn_id, msg)
+            except EngineError as e:
+                out(control(FrameType.ERROR, code="request", message=str(e), request_id=msg.request_id))
+        elif isinstance(msg, HeartbeatMsg):
+            if not msg.echo:
+                out(HeartbeatMsg(msg.t_ns, echo=True))
+        elif isinstance(msg, Control):
+            body = msg.body
+            if msg.type == FrameType.OPEN_GEN:
+                rid = body.get("request_id")
+                try:
+                    rid = int(rid)
+                    params = SamplingParams.from_json(body.get("sampling", {}))
+                    if body.get("prompt_tokens") is not None:
+                        prompt = [int(t) for t in body["prompt_tokens"]]
+                    elif body.get("messages") is not None:
+                        prompt = tokenizer.chat(body["messages"])
+                    elif body.get("prompt") is not None:
+                        prompt = tokenizer.encode(str(body["prompt"]))
+                    else:
+                        raise EngineError("OPEN_GEN needs prompt_tokens, messages or prompt")
+                    await engine.open(conn_id, rid, prompt, params, out, want_soft_labels=bool(body.get("soft_labels")))
+                except (EngineError, ValueError, TypeError, KeyError) as e:
+                    out(control(FrameType.ERROR, code="open", message=str(e), request_id=rid))
+                    return
+                out(
+                    control(
+                        FrameType.PREFILLED,
+                        request_id=rid,
+                        prompt_tokens=prompt,
+                        base_len=len(prompt),
+                        eos_token_ids=list(tokenizer.eos_token_ids),
+                    )
+                )
+            elif msg.type == FrameType.CLOSE_GEN:
+                with contextlib.suppress(TypeError, ValueError):
+                    engine.close(conn_id, int(body.get("request_id")))
+            else:
+                out(control(FrameType.ERROR, code="unexpected", message=f"unexpected {msg.type.name}"))
+        else:
+            out(control(FrameType.ERROR, code="unexpected", message=type(msg).__name__))
+
+    # ------------------------------------------------------------------ ops
+    def extra() -> dict[str, Any]:
+        base, per = policy.step_model()
+        return {
+            "budget": policy.budget,
+            "load_level": policy.load_level,
+            "verify_base_ms": base * 1000,
+            "verify_per_node_us": per * 1e6,
+            "model": backend.model_id,
+            "version": __version__,
+        }
+
+    async def metrics_h(request: web.Request) -> web.Response:
+        return web.Response(text=metrics.prometheus(len(engine.sessions), extra()), content_type="text/plain")
+
+    async def stats_h(request: web.Request) -> web.Response:
+        return web.json_response(metrics.snapshot(len(engine.sessions), extra()))
+
+    async def health(request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, "model": backend.model_id, "version": __version__})
+
+    async def dashboard(request: web.Request) -> web.Response:
+        html = resources.files("specmesh.server").joinpath("static/dashboard.html").read_text()
+        return web.Response(text=html, content_type="text/html")
+
+    app.router.add_get("/smp", smp)
+    app.router.add_get("/metrics", metrics_h)
+    app.router.add_get("/api/stats", stats_h)
+    app.router.add_get("/healthz", health)
+    app.router.add_get("/dashboard", dashboard)
+    async def root(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/dashboard")
+
+    app.router.add_get("/", root)
+
+    async def on_start(app: web.Application) -> None:
+        await engine.start()
+
+    async def on_stop(app: web.Application) -> None:
+        await engine.stop()
+        server_ds.pool.shutdown(wait=False)
+
+    app.on_startup.append(on_start)
+    app.on_cleanup.append(on_stop)
+    return app
+
+
+def run(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig) -> None:
+    app = create_app(backend, tokenizer, cfg)
+    web.run_app(app, host=cfg.host, port=cfg.port, print=lambda s: log.info(s))
