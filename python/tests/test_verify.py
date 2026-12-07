@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy.stats import chisquare
 
-from specmesh.sampling import SparseDist, process_logits, SamplingParams, sample_dense
+from specmesh.sampling import SamplingParams, SparseDist, process_logits, sample_dense
 from specmesh.tree import DraftTree
 from specmesh.verify import verify_greedy, verify_sampled
 
@@ -27,10 +27,14 @@ class TwoLevelModel:
         self.p1 = np.stack([_rand_dist(rng) for _ in range(V)])
         self.p2 = np.stack([[_rand_dist(rng) for _ in range(V)] for _ in range(V)])
         self.q0 = SparseDist.from_pairs(list(range(V)), list(_rand_dist(rng, 0.7)))
-        self.q1 = [SparseDist.from_pairs(list(range(V)), list(_rand_dist(rng, 0.7))) for _ in range(V)]
+        self.q1 = [
+            SparseDist.from_pairs(list(range(V)), list(_rand_dist(rng, 0.7))) for _ in range(V)
+        ]
 
 
-def _build_sampled_tree(m: TwoLevelModel, rng: np.random.Generator, draws0: int, draws1: int) -> DraftTree:
+def _build_sampled_tree(
+    m: TwoLevelModel, rng: np.random.Generator, draws0: int, draws1: int
+) -> DraftTree:
     tree = DraftTree(root_q=m.q0)
     counts: dict[int, int] = {}
     for _ in range(draws0):
@@ -52,7 +56,7 @@ def _build_sampled_tree(m: TwoLevelModel, rng: np.random.Generator, draws0: int,
 
 def _node_p(m: TwoLevelModel, tree: DraftTree) -> np.ndarray:
     out = np.zeros((len(tree), V))
-    for i, n in enumerate(tree.nodes):
+    for i in range(len(tree.nodes)):
         toks = tree.path_tokens(i)
         out[i] = m.p1[toks[0]] if len(toks) == 1 else m.p2[toks[0], toks[1]]
     return out
@@ -88,7 +92,7 @@ def test_identical_draft_always_accepted() -> None:
     rng = np.random.default_rng(7)
     p = np.array([0.5, 0.25, 0.125, 0.125, 0.0])
     q = SparseDist.from_pairs([0, 1, 2, 3], [0.5, 0.25, 0.125, 0.125])
-    pc = np.array(q.probs + (0.0,))
+    pc = np.array((*q.probs, 0.0))
     for _ in range(200):
         tree = DraftTree(root_q=q)
         x = q.sample(rng)
@@ -132,7 +136,9 @@ def test_greedy_matches_plain_greedy_decoding() -> None:
                     nxt.append(tree.add(parent, int(t)))
             frontier = nxt
         root_arg = int(np.argmax(logits(())))
-        node_arg = np.array([int(np.argmax(logits(tuple(tree.path_tokens(i))))) for i in range(len(tree))])
+        node_arg = np.array(
+            [int(np.argmax(logits(tuple(tree.path_tokens(i))))) for i in range(len(tree))]
+        )
         res = verify_greedy(tree, root_arg, node_arg)
         assert res.tokens == plain[: len(res.tokens)]
         assert len(res.tokens) == res.num_accepted + 1

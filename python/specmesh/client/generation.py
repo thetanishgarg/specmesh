@@ -56,13 +56,15 @@ class DraftSession:
         pipelining: bool = True,
         use_lookup: bool = True,
         bandit_seed: int | None = None,
+        builder: TreeBuilder | None = None,
+        allowed_arms: list[str] | None = None,
     ) -> None:
         self.base_drafter = drafter
         self.tokenizer = tokenizer
         self.pipelining = pipelining
         self.use_lookup = use_lookup
         self.calib = OnlineLogisticCalibrator()
-        self.builder = TreeBuilder(self.calib, BuildLimits())
+        self.builder = builder or TreeBuilder(self.calib, BuildLimits())
         self.regime = RegimeBelief()
         self.cost = CostModel()
         self.tracker = ThroughputTracker(initial=1.0 / self.cost.round_overhead)
@@ -73,6 +75,9 @@ class DraftSession:
             arms.append("lookup")
         if drafter is not None and use_lookup:
             arms.append("mix")
+        if allowed_arms is not None:
+            arms = [a for a in arms if a in allowed_arms] or arms
+        self.allowed_arms = arms
         self.bandit = ThompsonBandit(arms, seed=bandit_seed)
         # a single worker serialises access to the (stateful, non-thread-safe) drafters
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="specmesh-draft")
@@ -171,7 +176,11 @@ class Generation:
         conn = self.conn
         pt, ptext, pmsgs = self._prompt
         opened = await conn.open_generation(
-            self.params, prompt_tokens=pt, prompt=ptext, messages=pmsgs, want_soft_labels=self.want_soft_labels
+            self.params,
+            prompt_tokens=pt,
+            prompt=ptext,
+            messages=pmsgs,
+            want_soft_labels=self.want_soft_labels,
         )
         rid = opened.request_id
         self.prompt_tokens = list(opened.prompt_tokens)
@@ -211,8 +220,10 @@ class Generation:
         ) -> None:
             nonlocal epoch
             ds.apply_policy(conn)
-            ctx = context_key(not self.params.greedy, ds.regime.belief, copy_rate, self._structured is not None)
-            arm = ds.bandit.choose(ctx, list(arms))
+            ctx = context_key(
+                not self.params.greedy, ds.regime.belief, copy_rate, self._structured is not None
+            )
+            arm = ds.bandit.choose(ctx, [a for a in arms if a in ds.allowed_arms])
             built = await build(base, arm)
             epoch += 1
             msg = DraftTreeMsg(
@@ -226,8 +237,16 @@ class Generation:
                 draft_us=int(built.seconds * 1e6),
             )
             inflight[epoch] = _Inflight(
-                epoch, built, arm, arms.get(arm), list(base), ds.regime.belief, time.perf_counter(),
-                conditional, assume_hash, depends_on=depends_on,
+                epoch,
+                built,
+                arm,
+                arms.get(arm),
+                list(base),
+                ds.regime.belief,
+                time.perf_counter(),
+                conditional,
+                assume_hash,
+                depends_on=depends_on,
             )
             ds.stats.nodes_sent += len(built.tree)
             ds.stats.arm_pulls[arm] = ds.stats.arm_pulls.get(arm, 0) + 1
@@ -254,12 +273,15 @@ class Generation:
                     and newest.drafter is not None
                 ):
                     newest.guessed = True
-                    guesses = await loop.run_in_executor(
-                        ds.pool,
-                        lambda nf=newest, k=room: guess_outcomes(
+                    nf, k = newest, room
+
+                    def guess(nf: _Inflight = nf, k: int = k) -> list[tuple[list[int], float]]:
+                        assert nf.drafter is not None
+                        return guess_outcomes(
                             nf.built, nf.base, nf.drafter, self.params, ds.calib, k=k
-                        ),
-                    )
+                        )
+
+                    guesses = await loop.run_in_executor(ds.pool, guess)
                     for toks, _prob in guesses:
                         if not self._room_for(committed, newest.base, toks):
                             continue
@@ -275,7 +297,7 @@ class Generation:
                     self.finish_reason = FinishReason.ERROR
                     return
                 rec = inflight.pop(v.epoch, None)
-                if v.stale or rec is None:
+                if v.stale or (rec is None and not v.tokens):
                     ds.stats.stale += v.stale
                     if v.finished:
                         self.finish_reason = v.finish_reason
@@ -291,9 +313,11 @@ class Generation:
                     copy_rate = self._lookup.hits / hits if hits else 0.0
                 self.rounds += 1
                 self.accepted += len(v.accepted)
-                if rec.conditional:
-                    ds.stats.conditional_hits += 1
-                self._learn(rec, v, now - last_apply)
+                if rec is not None:
+                    # engines that generate autonomously (vLLM) may send output no tree asked for
+                    if rec.conditional:
+                        ds.stats.conditional_hits += 1
+                    self._learn(rec, v, now - last_apply)
                 last_apply = now
                 # in-flight trees stay valid only while the outcomes they assume still hold
                 for f in inflight.values():

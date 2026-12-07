@@ -126,7 +126,8 @@ def model_c_throughput(
     pi_h = a / (a + b) if a + b > 0 else 0.5
     pi = np.array([1 - pi_h, pi_h])
     cost = np.array([1.0 if g == 0 else g * c + v for g in gammas])
-    return ModelCResult(float(pi @ np.asarray(ens) / (pi @ cost)), tuple(gammas), float(pi_h))
+    g2 = (int(gammas[0]), int(gammas[1]))
+    return ModelCResult(float(pi @ np.asarray(ens) / (pi @ cost)), g2, float(pi_h))
 
 
 def model_c_best_fixed(
@@ -293,9 +294,7 @@ def solve_hidden(
     opt = _policy_throughput(EN, T, cost, pol)
 
     # threshold rule with belief-based survival, lambda at its own fixed point
-    surv = np.stack(
-        [survival(alpha, P, np.array([b, 1 - b]), gmax) for b in grid]
-    )  # [B, gmax+1]
+    surv = np.stack([survival(alpha, P, np.array([b, 1 - b]), gmax) for b in grid])  # [B, gmax+1]
     lam = 1.0
     thr_pol = np.zeros(len(grid), dtype=np.int64)
     thr = 0.0

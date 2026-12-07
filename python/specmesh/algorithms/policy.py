@@ -47,9 +47,11 @@ class PolicyController:
     _sxy: float = 0.0
     _n: float = 0.0
     load_level: float = 0.0
+    sessions_per_step: float = 1.0
 
-    def record_step(self, seconds: float, nodes: int) -> None:
+    def record_step(self, seconds: float, nodes: int, sessions: int = 1) -> None:
         """AIMD on the budget after every engine step that verified ``nodes`` nodes."""
+        self.sessions_per_step += 0.1 * (max(sessions, 1) - self.sessions_per_step)
         if seconds > self.target_step_s:
             self.budget = max(self.min_budget, self.budget * self.multiplicative)
         elif seconds < 0.9 * self.target_step_s:
@@ -74,6 +76,17 @@ class PolicyController:
         slope = max(slope, 1e-7)
         base = max(self._sy / n - slope * self._sx / n, 1e-5)
         return base, slope
+
+    def node_price(self) -> float:
+        """Seconds of *user* time one extra verified node costs.
+
+        In a batched step every session waits for every node, so a node's price is the
+        per-node step time multiplied by the number of sessions sharing the step. Clients
+        use it as the server cost in their tree builders, which makes trees shrink as load
+        grows (the shadow price of the shared GPU).
+        """
+        _, per = self.step_model()
+        return per * max(self.sessions_per_step, 1.0)
 
     def record_round(self, sid: str, committed: int, verified_nodes: int) -> None:
         s = self.sessions.setdefault(sid, SessionEff())

@@ -50,13 +50,17 @@ class KeyStore:
 
     def revoke(self, name: str) -> int:
         with self._lock:
-            cur = self._db.execute("UPDATE api_keys SET revoked=1 WHERE name=? AND revoked=0", (name,))
+            cur = self._db.execute(
+                "UPDATE api_keys SET revoked=1 WHERE name=? AND revoked=0", (name,)
+            )
             self._db.commit()
             return cur.rowcount
 
     def list(self) -> list[tuple[str, int, float, bool]]:
         with self._lock:
-            rows = self._db.execute("SELECT name, rpm, created, revoked FROM api_keys ORDER BY created").fetchall()
+            rows = self._db.execute(
+                "SELECT name, rpm, created, revoked FROM api_keys ORDER BY created"
+            ).fetchall()
         return [(r[0], r[1], r[2], bool(r[3])) for r in rows]
 
     def check(self, key: str | None) -> KeyInfo | None:

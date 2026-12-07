@@ -87,7 +87,9 @@ class Metrics:
             "bytes_out": self.bytes_out,
             "bytes_per_token": (self.bytes_in + self.bytes_out) / max(self.tokens_committed, 1),
             "acceptance_by_drafter": {
-                str(d): self.accepted_by_drafter.get(d, 0) / n for d, n in self.proposed_by_drafter.items() if n
+                str(d): self.accepted_by_drafter.get(d, 0) / n
+                for d, n in self.proposed_by_drafter.items()
+                if n
             },
         }
         if extra:
@@ -108,7 +110,12 @@ class Metrics:
         g("tokens_committed_total", self.tokens_committed, "Tokens committed.", "counter")
         g("drafts_accepted_total", self.drafts_accepted, "Draft tokens accepted.", "counter")
         g("nodes_verified_total", self.nodes_verified, "Draft tree nodes verified.", "counter")
-        g("conditional_rounds_total", self.conditional_rounds, "Rounds verified from conditional trees.", "counter")
+        g(
+            "conditional_rounds_total",
+            self.conditional_rounds,
+            "Rounds verified from conditional trees.",
+            "counter",
+        )
         g("stale_trees_total", self.stale_trees, "Trees discarded as stale.", "counter")
         g("steps_total", self.steps, "Engine steps.", "counter")
         g("step_seconds_total", self.step_seconds_total, "Time spent in engine steps.", "counter")

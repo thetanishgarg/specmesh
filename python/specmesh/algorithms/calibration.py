@@ -49,7 +49,9 @@ class OnlineLogisticCalibrator:
         p = 1.0 / (1.0 + np.exp(-np.clip(z, -30, 30)))
         return float(min(max(p, self.clip_lo), self.clip_hi))
 
-    def predict(self, q_tok: float, entropy: float = 0.0, belief: float = 0.5, depth: int = 1) -> float:
+    def predict(
+        self, q_tok: float, entropy: float = 0.0, belief: float = 0.5, depth: int = 1
+    ) -> float:
         return self.predict_x(features(q_tok, entropy, belief, depth))
 
     def update_x(self, x: np.ndarray, accepted: bool) -> None:

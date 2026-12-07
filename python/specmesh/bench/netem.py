@@ -48,7 +48,9 @@ class _DelayLine:
         self.last_due = 0.0
 
     def push(self, item: Any) -> None:
-        d = self.profile.one_way_s + (self.rng.uniform(-1, 1) * self.profile.jitter_s if self.profile.jitter_s else 0.0)
+        d = self.profile.one_way_s + (
+            self.rng.uniform(-1, 1) * self.profile.jitter_s if self.profile.jitter_s else 0.0
+        )
         due = max(time.perf_counter() + max(d, 0.0), self.last_due)  # in-order delivery
         self.last_due = due
         self.q.put_nowait((due, item))
@@ -78,11 +80,11 @@ class DelayedConnection(Connection):
         self._down: list[_DelayLine] = []
 
     @property  # type: ignore[override]
-    def policy(self):  # noqa: D102
+    def policy(self):
         return self.inner.policy
 
     @policy.setter
-    def policy(self, v) -> None:  # noqa: ANN001
+    def policy(self, v) -> None:
         pass
 
     @property  # type: ignore[override]

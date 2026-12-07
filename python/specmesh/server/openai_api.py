@@ -33,7 +33,12 @@ class GenRequest:
 class GenHandle:
     """What a generation function returns: an async token stream plus its outcome."""
 
-    def __init__(self, stream: AsyncIterator[list[int]], prompt_len: Callable[[], int], finish: Callable[[], FinishReason]):
+    def __init__(
+        self,
+        stream: AsyncIterator[list[int]],
+        prompt_len: Callable[[], int],
+        finish: Callable[[], FinishReason],
+    ):
         self.stream = stream
         self.prompt_len = prompt_len
         self.finish = finish
@@ -98,7 +103,10 @@ def add_openai_routes(
         if auth:
             await auth(request)
         return web.json_response(
-            {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "specmesh"}]}
+            {
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "owned_by": "specmesh"}],
+            }
         )
 
     async def chat(request: web.Request) -> web.StreamResponse:
@@ -121,14 +129,20 @@ def add_openai_routes(
         if chat:
             msgs = body.get("messages")
             if not isinstance(msgs, list) or not msgs:
-                raise web.HTTPBadRequest(text='{"error":{"message":"messages must be a non-empty list"}}', content_type="application/json")
+                raise web.HTTPBadRequest(
+                    text='{"error":{"message":"messages must be a non-empty list"}}',
+                    content_type="application/json",
+                )
             req = GenRequest(params, messages=msgs, json_keys=_json_keys(body))
         else:
             prompt = body.get("prompt")
             if isinstance(prompt, list):
                 prompt = prompt[0] if prompt else ""
             if not isinstance(prompt, str):
-                raise web.HTTPBadRequest(text='{"error":{"message":"prompt must be a string"}}', content_type="application/json")
+                raise web.HTTPBadRequest(
+                    text='{"error":{"message":"prompt must be a string"}}',
+                    content_type="application/json",
+                )
             req = GenRequest(params, prompt=prompt)
         handle = await generate(req)
         rid = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24]
@@ -145,15 +159,28 @@ def add_openai_routes(
                     delta["content"] = delta_text
                 choice = {"index": 0, "delta": delta, "finish_reason": finish}
             else:
-                choice = {"index": 0, "text": delta_text or "", "finish_reason": finish, "logprobs": None}
-            return {"id": rid, "object": obj, "created": created, "model": model_name, "choices": [choice]}
+                choice = {
+                    "index": 0,
+                    "text": delta_text or "",
+                    "finish_reason": finish,
+                    "logprobs": None,
+                }
+            return {
+                "id": rid,
+                "object": obj,
+                "created": created,
+                "model": model_name,
+                "choices": [choice],
+            }
 
         text_so_far = ""
         sent_len = 0
         n_tokens = 0
         stopped_by_string = False
         if body.get("stream"):
-            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
+            resp = web.StreamResponse(
+                headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+            )
             await resp.prepare(request)
             if chat:
                 await resp.write(f"data: {json.dumps(chunk(None, None, first=True))}\n\n".encode())
@@ -165,14 +192,18 @@ def add_openai_routes(
                 hold = max((len(s) - 1 for s in params.stop), default=0)
                 limit = len(visible) if hit else max(len(visible) - hold, sent_len)
                 if limit > sent_len:
-                    await resp.write(f"data: {json.dumps(chunk(visible[sent_len:limit], None))}\n\n".encode())
+                    await resp.write(
+                        f"data: {json.dumps(chunk(visible[sent_len:limit], None))}\n\n".encode()
+                    )
                     sent_len = limit
                 if hit:
                     stopped_by_string = True
                     break
             visible, _ = _trim_stop(text_so_far, params.stop)
             if len(visible) > sent_len:
-                await resp.write(f"data: {json.dumps(chunk(visible[sent_len:], None))}\n\n".encode())
+                await resp.write(
+                    f"data: {json.dumps(chunk(visible[sent_len:], None))}\n\n".encode()
+                )
             finish = "stop" if stopped_by_string else _finish_name(handle.finish())
             final = chunk(None, finish)
             final["usage"] = {
@@ -193,7 +224,11 @@ def add_openai_routes(
         visible, _ = _trim_stop(text_so_far, params.stop)
         finish = "stop" if stopped_by_string else _finish_name(handle.finish())
         if chat:
-            choice = {"index": 0, "message": {"role": "assistant", "content": visible}, "finish_reason": finish}
+            choice = {
+                "index": 0,
+                "message": {"role": "assistant", "content": visible},
+                "finish_reason": finish,
+            }
         else:
             choice = {"index": 0, "text": visible, "finish_reason": finish, "logprobs": None}
         return web.json_response(

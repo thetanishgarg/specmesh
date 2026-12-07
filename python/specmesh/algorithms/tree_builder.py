@@ -125,7 +125,9 @@ class TreeBuilder:
         if did not in self.calibrators:
             prior = getattr(drafter, "calibration_prior", None)
             self.calibrators[did] = (
-                OnlineLogisticCalibrator(prior=tuple(prior)) if prior else OnlineLogisticCalibrator()
+                OnlineLogisticCalibrator(prior=tuple(prior))
+                if prior
+                else OnlineLogisticCalibrator()
             )
         return self.calibrators[did]
 
@@ -227,9 +229,7 @@ class TreeBuilder:
                 continue
             out.node_dists[node] = q
             ent = q.entropy()
-            ests = [
-                self._cal.predict_x(features(p, ent, belief, depth + 1)) for p in q.probs
-            ]
+            ests = [self._cal.predict_x(features(p, ent, belief, depth + 1)) for p in q.probs]
             single = float(np.dot(q.probs, ests))  # E_q[acceptance of one draw]
             p_any = 1.0 - (1.0 - single) ** m
             if value * p_any < lam * m * cost.t_vnode:
@@ -243,7 +243,12 @@ class TreeBuilder:
                 est = ests[q.tokens.index(x)]
                 pv = value * p_any * mult / m
                 i = tree.add(
-                    node, x, multiplicity=mult, drafter=drafter.drafter_id, est_accept=est, path_value=pv
+                    node,
+                    x,
+                    multiplicity=mult,
+                    drafter=drafter.drafter_id,
+                    est_accept=est,
+                    path_value=pv,
                 )
                 out.feats.append(features(q.prob(x), ent, belief, depth + 1))
                 heapq.heappush(heap, (-pv, next(self._counter), i))

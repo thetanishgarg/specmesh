@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import struct
 from pathlib import Path
@@ -30,7 +31,9 @@ VECTORS = Path(__file__).resolve().parents[2] / "proto" / "testvectors" / "smp1.
 
 
 def test_committed_vectors_match_generator() -> None:
-    assert VECTORS.exists(), "run: python -m specmesh.protocol.vectors > proto/testvectors/smp1.json"
+    assert VECTORS.exists(), (
+        "run: python -m specmesh.protocol.vectors > proto/testvectors/smp1.json"
+    )
     committed = json.loads(VECTORS.read_text())
     assert committed == json.loads(json.dumps(generate()))
 
@@ -98,10 +101,8 @@ def test_tree_round_trip(tt: tuple[DraftTree, bool], epoch: int, cond: bool) -> 
 @settings(max_examples=300, deadline=None)
 @given(st.binary(max_size=200))
 def test_decoder_never_crashes_on_garbage(buf: bytes) -> None:
-    try:
+    with contextlib.suppress(ProtocolError):
         decode(buf)
-    except ProtocolError:
-        pass
 
 
 def test_truncated_frames_are_rejected() -> None:

@@ -41,9 +41,13 @@ class HFDrafter(Drafter):
 
             self.model = PeftModel.from_pretrained(self.model, adapter)
         if device is None:
-            device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+            device = (
+                "cuda"
+                if torch.cuda.is_available()
+                else ("mps" if torch.backends.mps.is_available() else "cpu")
+            )
         self.device = torch.device(device)
-        self.model.to(self.device).eval()
+        self.model.to(self.device).eval()  # type: ignore[arg-type]
         self.drafter_id = drafter_id
         self.top_k = top_k
         self._cache: Any = None
@@ -77,7 +81,7 @@ class HFDrafter(Drafter):
             self._cache = DynamicCache()
             self._ctx = []
         common = 0
-        for a, b in zip(ctx, self._ctx):
+        for a, b in zip(ctx, self._ctx, strict=False):
             if a != b:
                 break
             common += 1

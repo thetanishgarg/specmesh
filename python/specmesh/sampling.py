@@ -210,9 +210,10 @@ class SparseDist:
         arr = np.asarray(probs, dtype=np.float64)
         if np.any(arr < 0) or not np.all(np.isfinite(arr)):
             raise ValueError("probabilities must be finite and non-negative")
-        if arr.max() <= 0:
+        top = float(np.max(arr))
+        if top <= 0:
             raise ValueError("all probabilities are zero")
-        scaled = np.floor(arr / arr.max() * U16_MAX + 0.5).astype(np.int64)
+        scaled = np.floor(arr / top * U16_MAX + 0.5).astype(np.int64)
         pairs = [(int(t), int(w)) for t, w in zip(tokens, scaled, strict=True) if w >= 1]
         # merge duplicate tokens defensively
         merged: dict[int, int] = {}

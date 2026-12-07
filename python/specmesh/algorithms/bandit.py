@@ -66,11 +66,15 @@ class ThompsonBandit:
 
     def choose(self, ctx: Hashable, allowed: Sequence[str] | None = None) -> str:
         arms = [a for a in self.arms if allowed is None or a in allowed] or self.arms
-        # make sure every arm is tried a few times in each context
+        # try every arm a few times overall; then use the context's own statistics once it
+        # has enough of them, and the pooled statistics until then (no per-context
+        # re-exploration, which would cost a full sweep of arms in every context)
         for a in arms:
-            if self._s(ctx, a).n < self.min_trials:
+            if self._s(None, a).n < self.min_trials:
                 self.pulls[a] += 1
                 return a
+        if any(self._s(ctx, a).n < self.min_trials for a in arms):
+            ctx = None
         scale = max(abs(self._s(ctx, a).mean) for a in arms) or 1.0
         prior_var = (0.5 * scale) ** 2
         best, best_v = arms[0], -np.inf
@@ -84,6 +88,8 @@ class ThompsonBandit:
 
     def update(self, ctx: Hashable, arm: str, reward: float) -> None:
         self._s(ctx, arm).add(float(reward), self.discount)
+        if ctx is not None:
+            self._s(None, arm).add(float(reward), self.discount)
 
     def means(self, ctx: Hashable) -> dict[str, float]:
         return {a: self._s(ctx, a).mean for a in self.arms}

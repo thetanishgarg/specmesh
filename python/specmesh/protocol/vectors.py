@@ -109,7 +109,9 @@ def _messages() -> list[tuple[str, Message]]:
         ("greedy_tree", DraftTreeMsg(42, 7, 123, greedy, sampled=False, draft_us=1500)),
         (
             "sampled_conditional_tree",
-            DraftTreeMsg(3, 9, 4, sampled, sampled=True, conditional=True, assume_hash=h, draft_us=77),
+            DraftTreeMsg(
+                3, 9, 4, sampled, sampled=True, conditional=True, assume_hash=h, draft_us=77
+            ),
         ),
         (
             "verdict",

@@ -59,16 +59,25 @@ class HFBackend(TargetBackend):
         from transformers import AutoModelForCausalLM
 
         if isinstance(model, str):
-            torch_dtype = {"auto": "auto", "float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}[dtype]
+            torch_dtype = {
+                "auto": "auto",
+                "float32": torch.float32,
+                "float16": torch.float16,
+                "bfloat16": torch.bfloat16,
+            }[dtype]
             self.model = AutoModelForCausalLM.from_pretrained(model, dtype=torch_dtype)
             self.model_id = model
         else:
             self.model = model
             self.model_id = getattr(model.config, "_name_or_path", "") or "hf-model"
         if device is None:
-            device = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
+            device = (
+                "cuda"
+                if torch.cuda.is_available()
+                else ("mps" if torch.backends.mps.is_available() else "cpu")
+            )
         self.device = torch.device(device)
-        self.model.to(self.device).eval()
+        self.model.to(self.device).eval()  # type: ignore[arg-type]
         self.vocab_size = int(self.model.config.vocab_size)
         eos = tokenizer_eos if tokenizer_eos is not None else self.model.config.eos_token_id
         if eos is None:
@@ -127,7 +136,9 @@ class HFBackend(TargetBackend):
         out = self._forward(ids, cache, mask, position_ids)
         logits = out.logits[0].float()
         root = logits[len(pend) - 1].cpu().numpy()
-        nodes = logits[len(pend) :].cpu().numpy() if n else np.zeros((0, self.vocab_size), np.float32)
+        nodes = (
+            logits[len(pend) :].cpu().numpy() if n else np.zeros((0, self.vocab_size), np.float32)
+        )
         crop_cache(cache, prefix + len(pend))
         state.pending = []
         return TargetScores(root, nodes)

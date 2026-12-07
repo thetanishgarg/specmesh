@@ -76,7 +76,9 @@ class ToyDrafter(Drafter):
 
     name = "toy"
 
-    def __init__(self, spec: ToySpec = ToySpec(), noise: float = 1.5, drafter_id: int = 1, top_k: int = 8) -> None:
+    def __init__(
+        self, spec: ToySpec = ToySpec(), noise: float = 1.5, drafter_id: int = 1, top_k: int = 8
+    ) -> None:
         super().__init__()
         self.lm = ToyLM(spec, noise=noise)
         self.drafter_id = drafter_id

@@ -42,6 +42,7 @@ from ..protocol import (
 )
 from ..sampling import SamplingParams
 from ..tokenizers import Tokenizer
+from .adapters import AdapterHub
 from .auth import KeyInfo, KeyStore
 from .engine import Engine, EngineError
 from .metrics import Metrics
@@ -64,27 +65,42 @@ class ServerConfig:
     default_max_tokens: int = 256
     cors: bool = True
     hello_timeout: float = 10.0
+    federated_min_clients: int = 3
+    federated_noise: float = 0.0
 
 
 ENGINE: web.AppKey[Engine] = web.AppKey("engine", Engine)
+HUB: web.AppKey[AdapterHub] = web.AppKey("hub", AdapterHub)
 
 
-def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig | None = None) -> web.Application:
+def create_app(
+    backend: TargetBackend | None,
+    tokenizer: Tokenizer,
+    cfg: ServerConfig | None = None,
+    *,
+    engine: Any = None,
+) -> web.Application:
+    """Build the server around a target backend, or around a ready engine (e.g. vLLM)."""
     cfg = cfg or ServerConfig()
-    metrics = Metrics()
-    policy = PolicyController(
-        target_step_s=cfg.target_step_ms / 1000,
-        max_nodes_per_session=cfg.max_nodes_per_session,
-        max_depth=cfg.max_depth,
-    )
-    engine = Engine(
-        backend,
-        tokenizer,
-        policy=policy,
-        metrics=metrics,
-        max_inflight=cfg.max_inflight,
-        max_context=cfg.max_context,
-    )
+    if engine is None:
+        if backend is None:
+            raise ValueError("need a backend or an engine")
+        policy = PolicyController(
+            target_step_s=cfg.target_step_ms / 1000,
+            max_nodes_per_session=cfg.max_nodes_per_session,
+            max_depth=cfg.max_depth,
+        )
+        engine = Engine(
+            backend,
+            tokenizer,
+            policy=policy,
+            metrics=Metrics(),
+            max_inflight=cfg.max_inflight,
+            max_context=cfg.max_context,
+        )
+    backend = engine.backend
+    metrics = engine.metrics
+    policy = engine.policy
     keys = KeyStore(cfg.keys_db) if cfg.require_auth else None
     loop_conn = LoopbackConnection(engine, conn_id="openai")
     server_ds = DraftSession(None, tokenizer=tokenizer, pipelining=False, use_lookup=True)
@@ -121,9 +137,13 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
     async def http_auth(request: web.Request) -> None:
         info = check_key(key_from_request(request))
         if info is None:
-            raise web.HTTPUnauthorized(text='{"error":{"message":"invalid API key"}}', content_type="application/json")
+            raise web.HTTPUnauthorized(
+                text='{"error":{"message":"invalid API key"}}', content_type="application/json"
+            )
         if info.name == "__rate_limited__":
-            raise web.HTTPTooManyRequests(text='{"error":{"message":"rate limit"}}', content_type="application/json")
+            raise web.HTTPTooManyRequests(
+                text='{"error":{"message":"rate limit"}}', content_type="application/json"
+            )
         metrics.http_requests += 1
 
     # ------------------------------------------------------------------ OpenAI (loopback)
@@ -184,7 +204,13 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
                 return ws
             info = check_key(hello.body.get("api_key"))
             if info is None or info.name == "__rate_limited__":
-                out(control(FrameType.ERROR, code="unauthorized", message="invalid API key or rate limited"))
+                out(
+                    control(
+                        FrameType.ERROR,
+                        code="unauthorized",
+                        message="invalid API key or rate limited",
+                    )
+                )
                 await asyncio.sleep(0.05)
                 await ws.close(code=4003)
                 return ws
@@ -233,7 +259,11 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
             try:
                 engine.submit(conn_id, msg)
             except EngineError as e:
-                out(control(FrameType.ERROR, code="request", message=str(e), request_id=msg.request_id))
+                out(
+                    control(
+                        FrameType.ERROR, code="request", message=str(e), request_id=msg.request_id
+                    )
+                )
         elif isinstance(msg, HeartbeatMsg):
             if not msg.echo:
                 out(HeartbeatMsg(msg.t_ns, echo=True))
@@ -242,7 +272,7 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
             if msg.type == FrameType.OPEN_GEN:
                 rid = body.get("request_id")
                 try:
-                    rid = int(rid)
+                    rid = int(rid)  # type: ignore[arg-type]
                     params = SamplingParams.from_json(body.get("sampling", {}))
                     if body.get("prompt_tokens") is not None:
                         prompt = [int(t) for t in body["prompt_tokens"]]
@@ -252,7 +282,14 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
                         prompt = tokenizer.encode(str(body["prompt"]))
                     else:
                         raise EngineError("OPEN_GEN needs prompt_tokens, messages or prompt")
-                    await engine.open(conn_id, rid, prompt, params, out, want_soft_labels=bool(body.get("soft_labels")))
+                    await engine.open(
+                        conn_id,
+                        rid,
+                        prompt,
+                        params,
+                        out,
+                        want_soft_labels=bool(body.get("soft_labels")),
+                    )
                 except (EngineError, ValueError, TypeError, KeyError) as e:
                     out(control(FrameType.ERROR, code="open", message=str(e), request_id=rid))
                     return
@@ -267,9 +304,13 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
                 )
             elif msg.type == FrameType.CLOSE_GEN:
                 with contextlib.suppress(TypeError, ValueError):
-                    engine.close(conn_id, int(body.get("request_id")))
+                    engine.close(conn_id, int(body.get("request_id")))  # type: ignore[arg-type]
             else:
-                out(control(FrameType.ERROR, code="unexpected", message=f"unexpected {msg.type.name}"))
+                out(
+                    control(
+                        FrameType.ERROR, code="unexpected", message=f"unexpected {msg.type.name}"
+                    )
+                )
         else:
             out(control(FrameType.ERROR, code="unexpected", message=type(msg).__name__))
 
@@ -286,7 +327,9 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
         }
 
     async def metrics_h(request: web.Request) -> web.Response:
-        return web.Response(text=metrics.prometheus(len(engine.sessions), extra()), content_type="text/plain")
+        return web.Response(
+            text=metrics.prometheus(len(engine.sessions), extra()), content_type="text/plain"
+        )
 
     async def stats_h(request: web.Request) -> web.Response:
         return web.json_response(metrics.snapshot(len(engine.sessions), extra()))
@@ -298,11 +341,16 @@ def create_app(backend: TargetBackend, tokenizer: Tokenizer, cfg: ServerConfig |
         html = resources.files("specmesh.server").joinpath("static/dashboard.html").read_text()
         return web.Response(text=html, content_type="text/html")
 
+    hub = AdapterHub(min_clients=cfg.federated_min_clients, noise_multiplier=cfg.federated_noise)
+    hub.add_routes(app, auth=http_auth)
+    app[HUB] = hub
+
     app.router.add_get("/smp", smp)
     app.router.add_get("/metrics", metrics_h)
     app.router.add_get("/api/stats", stats_h)
     app.router.add_get("/healthz", health)
     app.router.add_get("/dashboard", dashboard)
+
     async def root(request: web.Request) -> web.Response:
         raise web.HTTPFound("/dashboard")
 

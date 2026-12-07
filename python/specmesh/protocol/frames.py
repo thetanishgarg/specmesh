@@ -222,7 +222,9 @@ def _encode_tree(m: DraftTreeMsg) -> bytes:
     out += _U16.pack(len(m.tree.nodes))
     for n in m.tree.nodes:
         q = n.child_q if m.sampled else None
-        out += _NODE.pack(n.parent, n.token, n.multiplicity, n.drafter, 0 if q is None else len(q.tokens))
+        out += _NODE.pack(
+            n.parent, n.token, n.multiplicity, n.drafter, 0 if q is None else len(q.tokens)
+        )
         if q is not None:
             for t, w in zip(q.tokens, q.weights, strict=True):
                 out += _Q.pack(t, w)

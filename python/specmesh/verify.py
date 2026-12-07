@@ -63,9 +63,7 @@ def verify_greedy(tree: DraftTree, root_argmax: int, node_argmax: np.ndarray) ->
                 match = c
         if match < 0:
             tokens = [tree.nodes[i].token for i in accepted] + [target]
-            return VerifyResult(
-                accepted, tokens, cur, bonus=not cmap.get(cur), tried=tried
-            )
+            return VerifyResult(accepted, tokens, cur, bonus=not cmap.get(cur), tried=tried)
         accepted.append(match)
         cur = match
         target = int(node_argmax[cur])

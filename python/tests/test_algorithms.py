@@ -25,7 +25,9 @@ GREEDY = SamplingParams(temperature=0.0)
 SAMPLED = SamplingParams(temperature=1.0, seed=1)
 
 
-def _run(builder: TreeBuilder, params: SamplingParams, lam: float, rounds: int = 60, learn: bool = True):
+def _run(
+    builder: TreeBuilder, params: SamplingParams, lam: float, rounds: int = 60, learn: bool = True
+):
     target = ToyLM(SPEC)
     drafter = ToyDrafter(SPEC, noise=1.0)
     cost = CostModel(t_eval=1e-3, t_vnode=1e-4, rtt=0.05)
@@ -40,12 +42,24 @@ def _run(builder: TreeBuilder, params: SamplingParams, lam: float, rounds: int =
         sizes.append(len(tree))
         if params.greedy:
             root = int(np.argmax(target.logits(ctx)))
-            node = np.array([int(np.argmax(target.logits(ctx + tree.path_tokens(i)))) for i in range(len(tree))])
+            node = np.array(
+                [int(np.argmax(target.logits(ctx + tree.path_tokens(i)))) for i in range(len(tree))]
+            )
             res = verify_greedy(tree, root, node)
         else:
             rp = process_logits(target.logits(ctx), params)
-            npd = np.array([process_logits(target.logits(ctx + tree.path_tokens(i)), params) for i in range(len(tree))])
-            res = verify_sampled(tree, rp, npd.reshape(len(tree), -1) if len(tree) else np.zeros((0, SPEC.vocab_size)), rng)
+            npd = np.array(
+                [
+                    process_logits(target.logits(ctx + tree.path_tokens(i)), params)
+                    for i in range(len(tree))
+                ]
+            )
+            res = verify_sampled(
+                tree,
+                rp,
+                npd.reshape(len(tree), -1) if len(tree) else np.zeros((0, SPEC.vocab_size)),
+                rng,
+            )
         if learn:
             per_node, _ = builder.outcomes(built, res.accepted, res.bonus, not params.greedy)
             builder.learn(built, per_node)

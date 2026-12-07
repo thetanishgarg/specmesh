@@ -64,7 +64,9 @@ async def test_greedy_over_websocket_matches_plain_greedy(tmp_path, pipelining: 
         conn = DelayedConnection(ws, PROFILES["4g"], seed=0)
         ds = DraftSession(ToyDrafter(SPEC, noise=0.3), pipelining=pipelining, bandit_seed=0)
         for prompt in ([5, 6, 7], [100, 3], [42]):
-            gen = Generation(conn, ds, SamplingParams(temperature=0.0, max_tokens=60), prompt_tokens=prompt)
+            gen = Generation(
+                conn, ds, SamplingParams(temperature=0.0, max_tokens=60), prompt_tokens=prompt
+            )
             try:
                 out = await gen.run()
             except BaseException:
@@ -107,7 +109,12 @@ async def test_stop_token_ids_end_generation(tmp_path) -> None:
         ds = DraftSession(ToyDrafter(SPEC, noise=0.5), bandit_seed=2)
         ref = plain_greedy([9, 9], 30)
         stop_tok = ref[5]
-        gen = Generation(conn, ds, SamplingParams(temperature=0.0, max_tokens=30, stop_token_ids=(stop_tok,)), prompt_tokens=[9, 9])
+        gen = Generation(
+            conn,
+            ds,
+            SamplingParams(temperature=0.0, max_tokens=30, stop_token_ids=(stop_tok,)),
+            prompt_tokens=[9, 9],
+        )
         out = await gen.run()
         assert out == ref[: ref.index(stop_tok) + 1]
         assert gen.finish_reason == FinishReason.STOP
@@ -136,7 +143,16 @@ async def test_raw_protocol_stale_and_errors(tmp_path) -> None:
         welcome = await recv(ws)
         assert welcome.type == FrameType.WELCOME
         await recv(ws)  # policy
-        await ws.send_bytes(encode(control(FrameType.OPEN_GEN, request_id=7, prompt_tokens=[1, 2, 3], sampling={"temperature": 0, "max_tokens": 5})))
+        await ws.send_bytes(
+            encode(
+                control(
+                    FrameType.OPEN_GEN,
+                    request_id=7,
+                    prompt_tokens=[1, 2, 3],
+                    sampling={"temperature": 0, "max_tokens": 5},
+                )
+            )
+        )
         pre = await recv(ws)
         assert pre.type == FrameType.PREFILLED and pre.body["prompt_tokens"] == [1, 2, 3]
         # stale: wrong base length
@@ -184,11 +200,15 @@ async def test_auth_required(tmp_path) -> None:
         async with aiohttp.ClientSession() as s:
             r = await s.get(server.make_url("/v1/models"))
             assert r.status == 401
-            r = await s.get(server.make_url("/v1/models"), headers={"Authorization": f"Bearer {key}"})
+            r = await s.get(
+                server.make_url("/v1/models"), headers={"Authorization": f"Bearer {key}"}
+            )
             assert r.status == 200
         keys.revoke("alice")
         async with aiohttp.ClientSession() as s:
-            r = await s.get(server.make_url("/v1/models"), headers={"Authorization": f"Bearer {key}"})
+            r = await s.get(
+                server.make_url("/v1/models"), headers={"Authorization": f"Bearer {key}"}
+            )
             assert r.status == 401
     finally:
         await server.close()
@@ -201,7 +221,12 @@ async def test_openai_api_chat_and_completions(tmp_path) -> None:
         async with aiohttp.ClientSession() as s:
             r = await s.post(
                 server.make_url("/v1/chat/completions"),
-                json={"model": "x", "messages": [{"role": "user", "content": "kalo mine"}], "temperature": 0, "max_tokens": 25},
+                json={
+                    "model": "x",
+                    "messages": [{"role": "user", "content": "kalo mine"}],
+                    "temperature": 0,
+                    "max_tokens": 25,
+                },
             )
             assert r.status == 200
             body = await r.json()
@@ -213,7 +238,12 @@ async def test_openai_api_chat_and_completions(tmp_path) -> None:
             # streaming gives the same text
             r = await s.post(
                 server.make_url("/v1/chat/completions"),
-                json={"messages": [{"role": "user", "content": "kalo mine"}], "temperature": 0, "max_tokens": 25, "stream": True},
+                json={
+                    "messages": [{"role": "user", "content": "kalo mine"}],
+                    "temperature": 0,
+                    "max_tokens": 25,
+                    "stream": True,
+                },
             )
             chunks = []
             async for line in r.content:
@@ -256,7 +286,9 @@ async def test_lookup_drafting_accelerates_copying(tmp_path) -> None:
         seed = [11, 12]
         cont = plain_greedy(seed, 80)
         prompt = seed + cont[:60]
-        gen = Generation(conn, ds, SamplingParams(temperature=0.0, max_tokens=60), prompt_tokens=prompt)
+        gen = Generation(
+            conn, ds, SamplingParams(temperature=0.0, max_tokens=60), prompt_tokens=prompt
+        )
         out = await gen.run()
         assert out == plain_greedy(prompt, 60)
         await conn.close()

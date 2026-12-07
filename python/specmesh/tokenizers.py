@@ -16,7 +16,22 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 _SYLLABLES = [
-    "ka", "lo", "mi", "ne", "ru", "sa", "ti", "vo", "ze", "ba", "do", "fe", "gu", "hi", "jo", "pa",
+    "ka",
+    "lo",
+    "mi",
+    "ne",
+    "ru",
+    "sa",
+    "ti",
+    "vo",
+    "ze",
+    "ba",
+    "do",
+    "fe",
+    "gu",
+    "hi",
+    "jo",
+    "pa",
 ]
 
 
@@ -48,7 +63,7 @@ class ToyTokenizer:
         if vocab_size < 8:
             raise ValueError("vocab too small")
         self.vocab_size = vocab_size
-        self.eos_token_ids = (0,)
+        self.eos_token_ids: tuple[int, ...] = (0,)
         self.words = ["<eos>"]
         n = len(_SYLLABLES)
         for i in range(1, vocab_size):
@@ -87,7 +102,7 @@ class ByteTokenizer:
 
     def __init__(self) -> None:
         self.vocab_size = 259
-        self.eos_token_ids = (self.EOS,)
+        self.eos_token_ids: tuple[int, ...] = (self.EOS,)
 
     def encode(self, text: str) -> list[int]:
         return list(text.encode("utf-8"))
@@ -128,7 +143,7 @@ class HFTokenizer:
         return list(self.tok.encode(text, add_special_tokens=False))
 
     def decode(self, tokens: Sequence[int]) -> str:
-        return self.tok.decode(list(tokens), skip_special_tokens=True)
+        return str(self.tok.decode(list(tokens), skip_special_tokens=True))
 
     def chat(self, messages: list[dict[str, Any]]) -> list[int]:
         if getattr(self.tok, "chat_template", None):
@@ -170,7 +185,7 @@ class IncrementalDecoder:
         if not text.startswith(self.emitted):
             # tokenizers may rewrite earlier text (rare); emit the new tail conservatively
             common = 0
-            for a, b in zip(text, self.emitted):
+            for a, b in zip(text, self.emitted, strict=False):
                 if a != b:
                     break
                 common += 1

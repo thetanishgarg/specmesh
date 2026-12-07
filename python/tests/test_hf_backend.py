@@ -57,6 +57,7 @@ def test_tree_scores_match_sequential_logits() -> None:
     tree.add(-1, 30)
     tree.add(a, 40)
     sc = be.score(st, tree)
+
     def ref(seq):
         with torch.no_grad():
             return m(torch.tensor([seq])).logits[0, -1].numpy()
@@ -93,7 +94,9 @@ def test_speculative_greedy_is_identical_to_plain_greedy() -> None:
         while len(got) < 40:
             built = builder.build(st.tokens, dr, params, lam=10.0, belief=0.5, cost=CostModel())
             sc = be.score(st, built.tree)
-            res = verify_greedy(built.tree, int(np.argmax(sc.root_logits)), sc.node_logits.argmax(axis=1))
+            res = verify_greedy(
+                built.tree, int(np.argmax(sc.root_logits)), sc.node_logits.argmax(axis=1)
+            )
             be.commit(st, res.tokens)
             got += res.tokens
             accepted += res.num_accepted

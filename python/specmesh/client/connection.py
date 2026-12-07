@@ -96,7 +96,9 @@ class Connection(ABC):
 
 # ============================================================================ WebSocket
 class WSConnection(Connection):
-    def __init__(self, url: str, *, api_key: str | None = None, client_name: str = "specmesh-py") -> None:
+    def __init__(
+        self, url: str, *, api_key: str | None = None, client_name: str = "specmesh-py"
+    ) -> None:
         super().__init__()
         self.url = url.rstrip("/")
         if not self.url.endswith("/smp"):
@@ -106,7 +108,7 @@ class WSConnection(Connection):
         self.api_key = api_key
         self.client_name = client_name
         self._session: aiohttp.ClientSession | None = None
-        self._ws: aiohttp.ClientWebSocketResponse | None = None
+        self._ws: Any = None
         self._reader: asyncio.Task | None = None
         self._pinger: asyncio.Task | None = None
         self._pending_open: dict[int, asyncio.Future] = {}
@@ -167,7 +169,11 @@ class WSConnection(Connection):
                         log.warning("bad frame from server: %s", e)
                         continue
                     self._dispatch(msg)
-                elif m.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                elif m.type in (
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.CLOSED,
+                    aiohttp.WSMsgType.ERROR,
+                ):
                     break
         finally:
             self.closed.set()
@@ -230,7 +236,11 @@ class WSConnection(Connection):
         self._pending_open[rid] = fut
         q: asyncio.Queue[VerdictMsg] = asyncio.Queue()
         self._queues[rid] = q
-        body: dict[str, Any] = {"request_id": rid, "sampling": params.to_json(), "soft_labels": want_soft_labels}
+        body: dict[str, Any] = {
+            "request_id": rid,
+            "sampling": params.to_json(),
+            "soft_labels": want_soft_labels,
+        }
         if prompt_tokens is not None:
             body["prompt_tokens"] = prompt_tokens
         elif messages is not None:
@@ -315,7 +325,12 @@ class LoopbackConnection(Connection):
         q: asyncio.Queue[VerdictMsg] = asyncio.Queue()
         self._queues[rid] = q
         await self.engine.open(
-            self.conn_id, rid, list(prompt_tokens), params, self._deliver, want_soft_labels=want_soft_labels
+            self.conn_id,
+            rid,
+            list(prompt_tokens),
+            params,
+            self._deliver,
+            want_soft_labels=want_soft_labels,
         )
         return Opened(rid, list(prompt_tokens), tuple(tok.eos_token_ids), q)
 

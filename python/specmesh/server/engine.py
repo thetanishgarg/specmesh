@@ -56,6 +56,7 @@ class GenSession:
     accepted: int = 0
     verified_nodes: int = 0
     cap: int = -1
+    rounds_since_policy: int = 0
     created: float = field(default_factory=time.monotonic)
 
     @property
@@ -89,6 +90,8 @@ class Engine:
         self.max_context = max_context
         self.max_sessions = max_sessions
         self.sessions: dict[tuple[str, int], GenSession] = {}
+        self._recently_closed: deque[tuple[str, int]] = deque(maxlen=8192)
+        self._recently_closed_set: set[tuple[str, int]] = set()
         self._wake = asyncio.Event()
         self._task: asyncio.Task | None = None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="specmesh-backend")
@@ -135,9 +138,13 @@ class Engine:
             raise EngineError(f"token id {bad[0]} outside the vocabulary")
         loop = asyncio.get_running_loop()
         state = await loop.run_in_executor(self._pool, self.backend.new_state, prompt)
-        seed = params.seed if params.seed is not None else int.from_bytes(np.random.bytes(8), "little")
-        stop_ids = frozenset(params.stop_token_ids) | frozenset(self.backend.eos_token_ids) | frozenset(
-            self.tokenizer.eos_token_ids
+        seed = (
+            params.seed if params.seed is not None else int.from_bytes(np.random.bytes(8), "little")
+        )
+        stop_ids = (
+            frozenset(params.stop_token_ids)
+            | frozenset(self.backend.eos_token_ids)
+            | frozenset(self.tokenizer.eos_token_ids)
         )
         s = GenSession(
             conn_id=conn_id,
@@ -158,6 +165,8 @@ class Engine:
     def submit(self, conn_id: str, msg: DraftTreeMsg) -> None:
         s = self.sessions.get((conn_id, msg.request_id))
         if s is None:
+            if (conn_id, msg.request_id) in self._recently_closed_set:
+                return  # a pipelined tree that crossed the client's CLOSE_GEN on the wire
             raise EngineError(f"unknown request {msg.request_id}")
         self.metrics.trees_received += 1
         if s.finished or len(s.queue) >= self.max_queue:
@@ -171,19 +180,25 @@ class Engine:
         if s is not None:
             self.backend.release(s.state)
             self.policy.drop(s.sid)
+            key = (conn_id, request_id)
+            if len(self._recently_closed) == self._recently_closed.maxlen:
+                self._recently_closed_set.discard(self._recently_closed[0])
+            self._recently_closed.append(key)
+            self._recently_closed_set.add(key)
 
     def close_conn(self, conn_id: str) -> None:
         for key in [k for k in self.sessions if k[0] == conn_id]:
             self.close(*key)
 
     def policy_for(self, s: GenSession | None = None) -> PolicyMsg:
-        base, per = self.policy.step_model()
+        base, _ = self.policy.step_model()
+        per = self.policy.node_price()
         cap = self.policy.max_nodes_per_session if s is None or s.cap < 0 else s.cap
         return PolicyMsg(
             max_nodes=int(min(cap, 0xFFFF)),
             max_depth=int(self.policy.max_depth),
             max_inflight=self.max_inflight,
-            load_level=int(round(255 * self.policy.load_level)),
+            load_level=round(255 * self.policy.load_level),
             allow_conditional=self.max_inflight > 1,
             verify_us_base=int(base * 1e6),
             verify_us_per_node=max(1, int(per * 1e6)),
@@ -236,8 +251,14 @@ class Engine:
                 tree = DraftTree()
             cap = caps.get(s.sid, 0)
             tree = tree.truncated(cap, self.policy.max_depth, sampled=sampled_req and msg.sampled)
-            if s.cap < 0 or abs(cap - s.cap) > max(4, 0.25 * max(s.cap, 1)):
+            s.rounds_since_policy += 1
+            if (
+                s.cap < 0
+                or abs(cap - s.cap) > max(4, 0.25 * max(s.cap, 1))
+                or s.rounds_since_policy >= 16
+            ):
                 s.cap = cap
+                s.rounds_since_policy = 0
                 s.out(self.policy_for(s))
             work.append((s, msg, tree))
         if not work:
@@ -249,20 +270,30 @@ class Engine:
         )
         dt = time.perf_counter() - t0
         n_nodes = sum(len(t) for _, _, t in work)
-        self.policy.record_step(dt, n_nodes)
+        self.policy.record_step(dt, n_nodes, len(work))
         self.metrics.record_step(dt, n_nodes, len(work))
         for (s, msg, tree), sc in zip(work, scores, strict=True):
             self._finish_round(s, msg, tree, sc, dt)
         return len(work)
 
-    def _finish_round(self, s: GenSession, msg: DraftTreeMsg, tree: DraftTree, sc, dt: float) -> None:
+    def _finish_round(
+        self, s: GenSession, msg: DraftTreeMsg, tree: DraftTree, sc, dt: float
+    ) -> None:
         p = s.params
         if p.greedy:
-            res = verify_greedy(tree, int(np.argmax(sc.root_logits)), np.argmax(sc.node_logits, axis=1) if len(tree) else np.zeros(0, int))
+            res = verify_greedy(
+                tree,
+                int(np.argmax(sc.root_logits)),
+                np.argmax(sc.node_logits, axis=1) if len(tree) else np.zeros(0, int),
+            )
             final_dist = None
         else:
             root_p = process_logits(sc.root_logits, p)
-            node_p = np.stack([process_logits(row, p) for row in sc.node_logits]) if len(tree) else np.zeros((0, len(root_p)))
+            node_p = (
+                np.stack([process_logits(row, p) for row in sc.node_logits])
+                if len(tree)
+                else np.zeros((0, len(root_p)))
+            )
             res = verify_sampled(tree, root_p, node_p, s.rng)
             final_dist = root_p if res.final_from < 0 else node_p[res.final_from]
         kept: list[int] = []
@@ -289,7 +320,14 @@ class Engine:
         s.accepted += n_acc
         s.verified_nodes += len(tree)
         self.policy.record_round(s.sid, len(kept), len(tree))
-        self.metrics.record_round(len(kept), n_acc, len(tree), msg.conditional, [tree.nodes[i].drafter for i in accepted], [n.drafter for n in tree.nodes])
+        self.metrics.record_round(
+            len(kept),
+            n_acc,
+            len(tree),
+            msg.conditional,
+            [tree.nodes[i].drafter for i in accepted],
+            [n.drafter for n in tree.nodes],
+        )
         soft = None
         if s.want_soft_labels and final_dist is not None:
             soft = SparseDist.from_dense(final_dist, k=8)
