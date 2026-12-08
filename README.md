@@ -1,124 +1,196 @@
-# SpecMesh
+<h1 align="center">SpecMesh</h1>
 
-**Serve more users on the same GPU: your users' laptops, phones and browsers draft tokens, your server only verifies. Output is identical to the big model alone.**
+<p align="center">
+  <b>Your users' devices draft tokens. Your GPU only verifies.</b><br>
+  The same answers as your model alone: faster, and more users per GPU.
+</p>
 
-SpecMesh is a layer on top of your inference server. Client devices run a small draft model
-and send *trees* of candidate tokens; the server verifies them in one batched forward pass
-with lossless speculative verification. A buggy or malicious client can only slow down its
-own request — it can never change the output — so drafting is safe on untrusted devices.
+<p align="center">
+  <a href="https://github.com/thetanishgarg/specmesh/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/thetanishgarg/specmesh/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-blue">
+  <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
+</p>
+
+<p align="center">
+  <img src="docs/assets/demo-browser.gif" alt="Browser demo: plain decoding on the left crawls at about 10 tokens per second; SpecMesh on the right, with tokens drafted in the browser highlighted, finishes the same 160 tokens at about 75 tokens per second and reports identical output" width="900">
+</p>
+<p align="center"><sub>Left: the server decodes alone, one token per round trip. Right: SpecMesh; highlighted tokens were drafted in the browser and accepted. Both produce the same 160 tokens. Built-in demo model, simulated GPU and a simulated 60 ms network.</sub></p>
+
+## Try it in one minute
+
+No GPU, no model download, no account.
 
 ```bash
-pip install specmesh
+pip install "git+https://github.com/thetanishgarg/specmesh#subdirectory=python"
 specmesh demo
 ```
-```
-       no drafting:   11.7 tokens/s  1.00 tokens/round  (link 4g, simulated 20 ms target step)
- SpecMesh drafting:   49.9 tokens/s  5.33 tokens/round  (link 4g, simulated 20 ms target step)
-```
 
-## Why it's different
+<p align="center"><img src="docs/assets/demo-terminal.gif" alt="specmesh demo in a terminal: plain decoding and SpecMesh stream the same text side by side; SpecMesh is about 3x faster and the run ends with 'identical output (160 tokens)'" width="820"></p>
 
-Edge–cloud speculative decoding is an active research area (PicoSpec, DSD, FlexSpec, PipeSD).
-SpecMesh is the usable system, and adds:
-
-| | |
-| --- | --- |
-| **Latency-optimal draft trees** | trees sized against live network, server and device cost, with a state-dependent threshold that does not over-draft in easy text |
-| **Speculating on the speculation** | while a tree is in flight the client sends *conditional* trees for its likely outcomes; a hit hides a full round trip |
-| **Load-aware server policy** | AIMD node budget, water-filling by efficiency, a per-node price that shrinks trees as load grows |
-| **Hybrid drafters + bandit** | neural, prompt-lookup and JSON-structure drafters, chosen per round *before* drafting |
-| **Drafters that learn** | LoRA adaptation from verdicts, promoted only if it helps, with clipped DP federated averaging |
-| **One-line adoption** | `specmesh connect` exposes an OpenAI-compatible endpoint on the device |
-
-## How it fits together
-
-```
- devices (untrusted)               edge (Rust)                    GPU server
- specmesh connect / @specmesh/web  specmesh-gateway               specmesh serve
-   drafters + tree builder  ──▶   QUIC + WebSocket, auth,   ──▶   verification engine
-   pipelining, bandit       ◀──   sticky routing            ◀──   vLLM | Transformers
-```
-
-Details: [architecture](docs/architecture.md) · [algorithms](docs/algorithms.md) ·
-[protocol SMP/1](proto/SMP1.md) · [deployment](docs/deployment.md) ·
-[devices](docs/devices.md) · [benchmarks](docs/benchmarks.md)
-
-## Quickstart
+Then race in your browser:
 
 ```bash
-# GPU server (vLLM)
-pip install "specmesh[vllm]"
-specmesh serve --backend vllm --model Qwen/Qwen3-8B
-
-# a drafting device (Mac shown; hf: and gguf: drafters work anywhere)
-pip install "specmesh[mlx]"
-specmesh connect ws://gpu-host:8642 --drafter mlx:mlx-community/Qwen2.5-0.5B-Instruct-4bit --tokenizer Qwen/Qwen3-8B
-
-# any OpenAI client, one line changed
-export OPENAI_BASE_URL=http://localhost:8643/v1
+specmesh serve --simulate-rtt-ms 60     # demo model on a simulated GPU, 4G-like latency
+# open http://localhost:8642
 ```
 
-Browser:
+> SpecMesh is not on PyPI or npm yet; `pip install specmesh` and `npm i @specmesh/web` arrive
+> with the first release. Everything below works from a git install today.
+
+## Why this exists
+
+A large model on a GPU spends most of each decoding step moving its weights through memory,
+so checking ten guessed tokens costs about the same as producing one. That is why
+speculative decoding works: a small model guesses, the large model checks all of the guesses
+at once, and every guess it agrees with is free.
+
+SpecMesh moves the small model off your GPU and onto the devices of the people using it:
+laptops, phones and browsers that already have spare compute. Your server stops generating
+and starts verifying, so each GPU step serves more users.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <img src="docs/assets/architecture-light.svg" alt="Devices (Mac, phone or browser, any app) send draft trees through the Rust gateway to the GPU server, which verifies them in batched steps on vLLM or Transformers and sends verdicts back. The output is exactly what the big model alone would produce." width="900">
+</picture>
+
+Running drafts on other people's hardware raises three problems, and SpecMesh is built
+around them:
+
+- **The network is slower than the GPU.** A phone's round trip (~60 ms) is longer than a
+  model step (~20 ms). Devices send *trees* of guesses sized against the real network,
+  server and device costs, and start the next tree before the verdict arrives.
+- **Many users share one GPU.** Every extra guess slows the step for everyone, so the server
+  publishes a price per guess that rises with load, and devices shrink their trees when it
+  is busy.
+- **Devices are untrusted.** The server never accepts a token its own model would not have
+  produced, so a slow, wrong or malicious device can only waste its own time.
+
+## Proof
+
+### The answer does not change
+
+Greedy decoding gives the same tokens as the model alone, every time. This is checked in CI
+on every commit, end to end:
+
+| What is compared | Where |
+| --- | --- |
+| A real transformer (tiny Qwen2, tree attention, KV-cache crop) | [`test_hf_backend.py`](python/tests/test_hf_backend.py) |
+| Python client ↔ server over WebSocket, with simulated network delay | [`test_e2e.py`](python/tests/test_e2e.py) |
+| Python client → Rust gateway → server | [`test_gateway_interop.py`](python/tests/test_gateway_interop.py) |
+| TypeScript client ↔ Python server, including the browser drafter | [`interop.test.ts`](web/packages/specmesh-web/test/interop.test.ts), [`demo-interop.test.ts`](web/packages/specmesh-web/test/demo-interop.test.ts) |
+| The demo above (`specmesh demo` exits non-zero if outputs differ) | [`test_demo.py`](python/tests/test_demo.py) |
+
+With sampling (temperature > 0), outputs are random, so the guarantee is about the
+distribution: SpecMesh samples from exactly the model's distribution, however bad the draft.
+Here the draft model favours tokens 3 and 5; SpecMesh's output follows the target instead:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proof-sampled-dark.svg">
+  <img src="docs/assets/proof-sampled-light.svg" alt="Bar chart of six tokens: the draft model's proposals differ sharply from the target model, while SpecMesh's measured output frequencies match the target model's probabilities; chi-square p = 0.26 over 60,000 trials" width="640">
+</picture>
+
+[`test_verify.py`](python/tests/test_verify.py) runs chi-square tests like this on trees with
+repeated draws and several levels. The SMP/1 wire format has one set of
+[golden vectors](proto/testvectors/smp1.json) checked by the Python, Rust and TypeScript
+codecs.
+
+### It is faster, and it holds up under load
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-throughput-dark.svg">
+  <img src="docs/assets/bench-throughput-light.svg" alt="Grouped bars of tokens per second per user for 1, 4 and 16 users on Wi-Fi, 4G and cross-region links: SpecMesh is highest in every group, for example 30 versus 23 for a fixed 4-token chain and 12 without drafting on 4G with one user" width="900">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-capacity-dark.svg">
+  <img src="docs/assets/bench-capacity-light.svg" alt="Users served at p95 under 60 ms per token: on 4G, no drafting serves 0, a fixed chain 4, SpecMesh 16" width="640">
+</picture>
+
+Against no drafting, SpecMesh is 1.2–2.7× faster per user. Against the usual approach of a
+fixed 4-token draft chain, it is ahead in all nine settings, by 2–33%. On a 4G link it keeps
+16 users under 60 ms per token where the fixed chain manages 4.
+
+> These numbers come from the CPU simulator: the real server, client, protocol and
+> algorithms, with a simulated 20 ms GPU step and a 3 ms device drafter. They are not GPU
+> measurements. Method, full tables and how to reproduce: [docs/benchmarks.md](docs/benchmarks.md).
+
+### What you see when it runs
+
+Every server has a live dashboard at `/dashboard` and Prometheus metrics at `/metrics`:
+
+<p align="center"><img src="docs/assets/dashboard.png" alt="SpecMesh dashboard: 427 target steps saved by client drafting, 9.06 tokens per verification round, acceptance per draft node, step times and acceptance by drafter" width="820"></p>
+
+## Use it with your own model
+
+**1. On the GPU machine**, serve an open-weight model with vLLM:
+
+```bash
+pip install "specmesh[vllm] @ git+https://github.com/thetanishgarg/specmesh#subdirectory=python"
+specmesh serve --backend vllm --model Qwen/Qwen3-8B
+```
+
+**2. On each device**, run a small model from the same family. Your apps talk to a local
+OpenAI-compatible endpoint, so the only change is the base URL:
+
+```bash
+pip install "specmesh[mlx] @ git+https://github.com/thetanishgarg/specmesh#subdirectory=python"   # Apple Silicon
+specmesh connect ws://gpu-host:8642 --drafter mlx:mlx-community/Qwen2.5-0.5B-Instruct-4bit --tokenizer Qwen/Qwen3-8B
+
+export OPENAI_BASE_URL=http://localhost:8643/v1   # any OpenAI SDK, LangChain, Open WebUI...
+```
+
+**3. In a web app**, let visitors draft in their browser:
 
 ```ts
 import { SpecMeshClient, TransformersDrafter } from "@specmesh/web";
+
 const drafter = new TransformersDrafter("onnx-community/Qwen2.5-0.5B-Instruct");
 await drafter.load();
 const client = await SpecMeshClient.connect("wss://gpu.example.com");
-for await (const tokens of client.generate({ messages, params: { temperature: 0, maxTokens: 256 }, drafter })) { ... }
+for await (const tokens of client.generate({ messages, params: { temperature: 0, maxTokens: 256 }, drafter })) {
+  render(tokens);
+}
 ```
 
-Full walkthrough: [docs/quickstart.md](docs/quickstart.md).
+More: [quickstart](docs/quickstart.md) · [deployment](docs/deployment.md) (Docker Compose,
+Helm, Terraform) · [devices](docs/devices.md) (Mac, iPhone, browsers) ·
+[architecture](docs/architecture.md) · [algorithms](docs/algorithms.md) ·
+[protocol](proto/SMP1.md)
 
-## Benchmarks
+## What is in the box
 
-See [docs/benchmarks.md](docs/benchmarks.md) for the method and full tables. Reproduce with
-`specmesh bench sim` (CPU, toy target with a simulated memory-bound GPU step) or
-`specmesh bench remote <url>` against a real server.
-
-Tokens per second per user (simulated GPU step, toy model, greedy):
-
-| link | users | plain | naive chain | **SpecMesh** | vs plain | vs naive |
-| --- | --- | --- | --- | --- | --- | --- |
-| wifi | 1 | 25.5 | 42.5 | **54.2** | 2.1× | +28% |
-| wifi | 4 | 23.0 | 37.3 | **43.2** | 1.9× | +16% |
-| wifi | 16 | 21.9 | 25.4 | **27.0** | 1.2× | +6% |
-| 4g | 1 | 11.8 | 23.0 | **30.0** | 2.5× | +31% |
-| 4g | 4 | 11.1 | 22.3 | **28.2** | 2.5× | +26% |
-| 4g | 16 | 10.3 | 16.6 | **17.0** | 1.7× | +2% |
-| cross-region | 1 | 9.5 | 19.1 | **25.4** | 2.7× | +33% |
-| cross-region | 4 | 9.4 | 19.0 | **24.2** | 2.6× | +27% |
-| cross-region | 16 | 8.7 | 13.7 | **16.0** | 1.8× | +17% |
-
-These are CPU-simulator numbers, not GPU numbers; see the method before quoting them.
-
-## Correctness is tested, not assumed
-
-- Greedy output equals plain greedy decoding token for token — with a real transformer
-  (tiny Qwen2 on CPU), over real sockets, through the Rust gateway, and from the TypeScript client.
-- Sampled verification preserves the target distribution: chi-square tests on the joint law
-  of the first two tokens, with multiplicities and multi-level trees.
-- The two-regime analysis reproduces the preprint's Table 2 to three decimals.
-- One SMP/1 golden-vector file is checked by the Python, Rust and TypeScript codecs; every
-  decoder is fuzzed.
+| | |
+| --- | --- |
+| `specmesh serve` | Verification server for vLLM or Transformers; OpenAI API, dashboard, metrics, API keys |
+| `specmesh connect` | Device daemon: drafting with MLX, llama.cpp, PyTorch or prompt lookup; local OpenAI endpoint |
+| `@specmesh/web` | Browser client with WebGPU drafting and a React hook |
+| `specmesh-gateway` | Rust edge: QUIC and WebSocket, key checks, sticky routing to the replica holding a user's cache |
+| Deploy kit | Docker images, Compose with Prometheus and Grafana, Helm chart, Terraform for one AWS GPU VM |
+| `specmesh bench`, `specmesh replay` | Simulator and real-server benchmarks; the exact replay estimator from the paper |
 
 ## Status
 
+SpecMesh is pre-release. What has and has not been run:
+
 | Part | State |
 | --- | --- |
-| Protocol, verification, algorithms A1–A6, server, client, daemon, OpenAI API | tested on CPU (toy model and tiny real transformers) |
-| Rust gateway (QUIC + WebSocket) | tested, including Python ↔ gateway ↔ server interop |
-| Browser package and demo | tested in Node and headless Chrome against a live server |
-| vLLM integration | engine and draft board tested with a simulated vLLM; the in-vLLM speculator needs a GPU run |
-| MLX and llama.cpp drafters | written against their cache APIs; validate with `tests/test_device_drafters.py` on device |
-| Docker images (CPU server, gateway) | built and smoke-tested in CI |
-| Helm chart, Terraform, vLLM image | linted and validated in CI (`helm lint`, `terraform validate`, hadolint); not yet deployed |
+| Verification, protocol, server, client, daemon, OpenAI API, algorithms | Tested on CPU with the demo model, a synthetic model and a tiny real transformer |
+| Rust gateway | Tested, including Python ↔ gateway ↔ server |
+| Browser package and demo | Tested in Node and headless Chrome against a live server |
+| Docker images (server, gateway) | Built and smoke-tested in CI |
+| vLLM integration | Engine tested against a simulated vLLM; **not yet run on a GPU** |
+| MLX and llama.cpp drafters | Written; **not yet run on device** ([how to check yours](docs/devices.md)) |
+| Helm chart, Terraform | Linted and validated in CI; not yet deployed |
+
+If you run it on a GPU or a Mac, please open an issue with what you saw, good or bad.
 
 ## Research
 
 SpecMesh builds on Garg and Soni, *When Acceptance Varies: Memory, Optimality, and Cost in
 Speculative Decoding* (preprint): the exact replay estimator, the persistence result behind
-the state-dependent threshold, and the cost analysis behind deciding to draft before drafting.
+the state-dependent stopping rule, and the cost analysis behind deciding whether to draft
+before drafting.
 
 ```bibtex
 @misc{garg2026acceptance,
@@ -129,6 +201,7 @@ the state-dependent threshold, and the cost analysis behind deciding to draft be
 }
 ```
 
-## License
+## Contributing
 
-Apache-2.0. Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security
+reports: [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE).

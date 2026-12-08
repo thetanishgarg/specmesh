@@ -161,7 +161,11 @@ class HFTokenizer:
 
 
 def load_tokenizer(spec: str, vocab_size: int = 512) -> Tokenizer:
-    """``toy`` | ``byte`` | a Hugging Face model id or local path."""
+    """``toy`` | ``byte`` | ``demo`` | a Hugging Face model id or local path."""
+    if spec == "demo":
+        from .demo import DemoTokenizer
+
+        return DemoTokenizer()
     if spec == "toy":
         return ToyTokenizer(vocab_size)
     if spec == "byte":

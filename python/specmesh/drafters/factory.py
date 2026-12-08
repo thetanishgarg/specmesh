@@ -19,6 +19,10 @@ def make_drafter(spec: str, *, vocab_size: int = 512, adapter: str | None = None
     kind, _, arg = spec.partition(":")
     if kind == "toy":
         return ToyDrafter(ToySpec(vocab_size=vocab_size), noise=float(arg) if arg else 0.8)
+    if kind == "demo":  # demo[:device_ms]
+        from ..demo import DemoDrafter
+
+        return DemoDrafter(eval_latency_s=float(arg) / 1000 if arg else 0.0)
     if kind == "hf":
         from .hf import HFDrafter
 

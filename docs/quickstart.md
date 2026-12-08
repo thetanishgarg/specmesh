@@ -3,16 +3,27 @@
 Five minutes from `pip install` to an accelerated chat. Every path keeps output identical to
 the target model alone: the server verifies every drafted token.
 
-## 1. Try it without a GPU (toy model)
+## 1. Try it without a GPU
+
+Until the first release is on PyPI, install from git (the `[extra] @ git+...` form works for
+every extra below, e.g. `"specmesh[vllm] @ git+https://github.com/thetanishgarg/specmesh#subdirectory=python"`):
 
 ```bash
-pip install specmesh
-specmesh demo                 # toy server + drafting client in one process, over an emulated 4G link
+pip install "git+https://github.com/thetanishgarg/specmesh#subdirectory=python"
+specmesh demo
 ```
 
-```
-       no drafting:   11.6 tokens/s  1.00 tokens/round  (link 4g, simulated 20 ms target step)
- SpecMesh drafting:   33.4 tokens/s  3.31 tokens/round  (link 4g, simulated 20 ms target step)
+`specmesh demo` starts a server over the built-in demo model (a small n-gram model of a
+bundled text, so it prints real sentences) on a simulated GPU, and races plain decoding
+against SpecMesh over an emulated 4G link. Drafted-and-accepted tokens are highlighted, and
+it checks the two outputs are identical. `--link wifi|4g|cross-region|3g`, `--prompt`,
+`--tokens` change the setup.
+
+The same race in a browser:
+
+```bash
+specmesh serve --simulate-rtt-ms 60   # demo backend is the default
+# open http://localhost:8642 (redirects to /demo)
 ```
 
 ## 2. Run a real server
@@ -38,6 +49,7 @@ The server exposes:
 | `ws://host:8642/smp` | SMP/1 for drafting devices |
 | `http://host:8642/v1` | OpenAI-compatible API (server-side lookup drafting) |
 | `http://host:8642/dashboard` | live dashboard |
+| `http://host:8642/demo` | browser race demo (draft in your browser) |
 | `http://host:8642/metrics` | Prometheus metrics |
 
 ## 3. Connect a drafting device

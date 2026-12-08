@@ -4,61 +4,115 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SpecMesh Live Demo</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f8a5b'/%3E%3Cpath d='M8 21l5-10 5 7 3-4 3 7' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
-  :root { --bg:#f7f6f2; --panel:#fff; --ink:#1c1c1a; --muted:#6c6b65; --rule:#e2e0d9; --accent:#2f6fde; --good:#1f8a5b;
-          --mono: ui-monospace, "SF Mono", Menlo, monospace; --sans: -apple-system, "Inter", "Segoe UI", sans-serif; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#111110; --panel:#1a1a19; --ink:#ecebe6; --muted:#9b9a91; --rule:#2c2c2a; --accent:#6b9cff; } }
+  :root {
+    --bg:#f6f5f1; --panel:#ffffff; --ink:#1b1b19; --muted:#6b6a63; --rule:#e3e1d9;
+    --accent:#2a63d4; --good:#1a7f52; --good-bg:#d9f2e4; --warn:#a15c00;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#111110; --panel:#1a1a18; --ink:#ecebe5; --muted:#9a998f; --rule:#2d2d2a;
+            --accent:#6e9dff; --good:#4cc98a; --good-bg:#17402b; --warn:#e0a24a; }
+  }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 var(--sans); }
-  main { max-width: 880px; margin: 0 auto; padding: 28px 16px 48px; }
-  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing:-0.01em; }
-  p.lede { color: var(--muted); margin: 0 0 20px; }
-  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; margin-bottom: 14px; }
+  main { max-width: 1080px; margin: 0 auto; padding: 28px 16px 48px; }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom: 6px; }
+  h1 { font-size: 24px; margin: 0; letter-spacing:-0.015em; }
+  h1 span { color: var(--good); }
+  .conn { font-size: 13px; color: var(--muted); }
+  .conn b { color: var(--ink); font-weight: 600; }
+  p.lede { color: var(--muted); margin: 0 0 18px; max-width: 760px; }
+  .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 16px; }
+  .controls { display:grid; grid-template-columns: 1.1fr 1fr; gap: 12px; margin-bottom: 14px; }
+  .controls .wide { grid-column: 1 / -1; }
+  @media (max-width: 720px) { .controls { grid-template-columns: 1fr; } }
   label { display:block; font-size:12px; color:var(--muted); margin-bottom:4px; }
   input, textarea, select { width:100%; font: inherit; padding: 8px 10px; border:1px solid var(--rule); border-radius:8px; background: transparent; color: inherit; }
-  textarea { min-height: 80px; resize: vertical; }
-  .row { display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
-  @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
-  button { font: inherit; font-weight: 600; padding: 9px 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  textarea { min-height: 44px; resize: vertical; }
+  .actions { display:flex; gap:14px; align-items:center; flex-wrap: wrap; }
+  .check { display:flex; gap:8px; align-items:center; font-size:14px; color: var(--ink); margin:0; }
+  .check input { width:auto; }
+  button { font: inherit; font-weight: 600; padding: 9px 18px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  .stats { display:grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap:10px; }
-  .stat .k { font-size:12px; color:var(--muted); }
-  .stat .v { font-size:24px; font-weight:650; font-variant-numeric: tabular-nums; }
-  .stat.hero .v { color: var(--good); }
-  #out { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; min-height: 120px; }
-  .tok-d { background: color-mix(in srgb, var(--good) 22%, transparent); border-radius: 3px; }
-  .note { font-size: 12px; color: var(--muted); }
+  .race { display:grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .race.single { grid-template-columns: 1fr; }
+  .race.single .lane.plain { display:none; }
+  @media (max-width: 720px) { .race { grid-template-columns: 1fr; } }
+  .lane { display:flex; flex-direction:column; gap: 10px; min-width: 0; }
+  .lane h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0; font-weight: 600; }
+  .lane.spec h2 { color: var(--good); }
+  .nums { display:flex; gap: 22px; align-items: baseline; flex-wrap: wrap; }
+  .num .v { font-size: 30px; font-weight: 680; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .num .k { font-size: 12px; color: var(--muted); }
+  .lane.spec .num.hero .v { color: var(--good); }
+  .bar { height: 4px; background: var(--rule); border-radius: 2px; overflow: hidden; }
+  .bar i { display:block; height:100%; width:0; background: var(--muted); transition: width .08s linear; }
+  .lane.spec .bar i { background: var(--good); }
+  .out { font-family: var(--mono); font-size: 13px; line-height: 1.6; white-space: pre-wrap; min-height: 210px; max-height: 320px; overflow-y: auto; overflow-wrap: anywhere; }
+  .tok-d { background: var(--good-bg); border-radius: 3px; }
+  .result { margin-top: 14px; display:none; align-items:center; gap: 10px; flex-wrap: wrap; font-size: 16px; }
+  .result.show { display:flex; }
+  .result .ok { color: var(--good); font-weight: 700; }
+  .result .bad { color: var(--warn); font-weight: 700; }
+  .legend { font-size: 12px; color: var(--muted); }
+  .legend .tok-d { padding: 0 4px; color: var(--ink); }
+  .note { font-size: 12px; color: var(--muted); margin-top: 16px; }
+  code { font-family: var(--mono); font-size: .92em; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Your GPU drafts. The server only verifies.</h1>
-  <p class="lede">This page connects to a SpecMesh server, drafts tokens on your device, and streams the verified answer. Highlighted tokens were drafted here and accepted; every token is identical to what the server's model alone would produce.</p>
-  <div class="card">
-    <div class="row">
-      <div><label for="url">Server</label><input id="url" value="ws://localhost:8642"></div>
-      <div><label for="drafter">Drafter on this device</label>
-        <select id="drafter">
-          <option value="lookup">Prompt lookup (no download)</option>
-          <option value="transformers">Small model via transformers.js (WebGPU)</option>
-        </select>
+  <header>
+    <h1>SpecMesh <span>live demo</span></h1>
+    <div class="conn" id="status">Not connected</div>
+  </header>
+  <p class="lede">This page drafts tokens in your browser and lets the server's model verify them. Left: the server decodes alone, one token per round trip. Right: SpecMesh. Highlighted tokens were drafted here and accepted. Both answers must come out identical.</p>
+
+  <div class="card controls">
+    <div><label for="url">Server</label><input id="url" spellcheck="false"></div>
+    <div><label for="drafter">Drafter in this browser</label>
+      <select id="drafter">
+        <option value="ngram">Demo drafter (small n-gram model, no download)</option>
+        <option value="lookup">Prompt lookup (copies from the conversation)</option>
+        <option value="transformers">Small model via transformers.js (WebGPU)</option>
+      </select>
+    </div>
+    <div class="wide" id="modelRow" hidden><label for="model">Draft model (must share the server model's tokenizer)</label><input id="model" value="onnx-community/Qwen2.5-0.5B-Instruct"></div>
+    <div class="wide"><label for="prompt">Prompt</label><textarea id="prompt">Speculative decoding is</textarea></div>
+    <div class="wide actions">
+      <button id="go">Generate</button>
+      <label class="check"><input type="checkbox" id="race" checked> Race against plain decoding</label>
+      <span class="legend"><span class="tok-d">highlighted</span> = drafted in this browser, verified by the server</span>
+    </div>
+  </div>
+
+  <div class="race" id="raceBox">
+    <section class="card lane plain">
+      <h2>Plain decoding</h2>
+      <div class="nums">
+        <div class="num"><div class="v" id="p-tps">–</div><div class="k">tokens / s</div></div>
+        <div class="num"><div class="v" id="p-tpr">–</div><div class="k">tokens / round</div></div>
       </div>
-    </div>
-    <div style="margin-top:12px" id="modelRow" hidden><label for="model">Draft model (same tokenizer as the server's model)</label><input id="model" value="onnx-community/Qwen2.5-0.5B-Instruct"></div>
-    <div style="margin-top:12px"><label for="prompt">Prompt</label><textarea id="prompt">Explain speculative decoding in three sentences.</textarea></div>
-    <div style="margin-top:12px; display:flex; gap:10px; align-items:center">
-      <button id="go">Generate</button><span class="note" id="status">Not connected</span>
-    </div>
+      <div class="bar"><i id="p-bar"></i></div>
+      <div class="out" id="p-out"></div>
+    </section>
+    <section class="card lane spec">
+      <h2>SpecMesh</h2>
+      <div class="nums">
+        <div class="num hero"><div class="v" id="s-tps">–</div><div class="k">tokens / s</div></div>
+        <div class="num"><div class="v" id="s-tpr">–</div><div class="k">tokens / round</div></div>
+        <div class="num"><div class="v" id="s-acc">0</div><div class="k">drafted here &amp; accepted</div></div>
+      </div>
+      <div class="bar"><i id="s-bar"></i></div>
+      <div class="out" id="s-out"></div>
+    </section>
   </div>
-  <div class="card stats">
-    <div class="stat hero"><div class="k">Tokens your device drafted and the server accepted</div><div class="v" id="acc">0</div></div>
-    <div class="stat"><div class="k">Tokens per verification round</div><div class="v" id="tpr">–</div></div>
-    <div class="stat"><div class="k">Tokens per second</div><div class="v" id="tps">–</div></div>
-    <div class="stat"><div class="k">Drafts sent</div><div class="v" id="sent">0</div></div>
-  </div>
-  <div class="card"><div id="out"></div></div>
-  <p class="note">Toy servers (<code>specmesh serve --backend toy</code>) stream token ids; real models stream text when a matching tokenizer loads.</p>
+  <div class="result" id="result"></div>
+
+  <p class="note">Running locally? <code>specmesh serve --backend demo --simulate-rtt-ms 60</code> starts a demo server with a simulated GPU and a 4G-like round trip, and serves this page at <code>/demo</code>. Real models stream text when the server's tokenizer is known to the page.</p>
 </main>
 <script type="module" src="./main.js"></script>
 </body>

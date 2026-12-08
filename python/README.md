@@ -5,7 +5,8 @@ Server, client, daemon, drafters, algorithms and the vLLM plugin for
 client devices draft and the server verifies losslessly.
 
 ```bash
-pip install specmesh            # core: protocol, algorithms, toy backend, client
+# until the first PyPI release: pip install "git+https://github.com/thetanishgarg/specmesh#subdirectory=python"
+pip install specmesh            # core: protocol, algorithms, demo backend, client
 pip install "specmesh[server]"  # Transformers backend
 pip install "specmesh[vllm]"    # vLLM backend (GPU)
 pip install "specmesh[mlx]"     # Apple Silicon drafter

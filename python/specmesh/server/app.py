@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from importlib import resources
@@ -29,6 +30,7 @@ from ..algorithms.policy import PolicyController
 from ..backends.base import TargetBackend
 from ..client.connection import LoopbackConnection
 from ..client.generation import DraftSession, Generation
+from ..demo import DemoTokenizer
 from ..protocol import (
     Control,
     DraftTreeMsg,
@@ -67,6 +69,8 @@ class ServerConfig:
     hello_timeout: float = 10.0
     federated_min_clients: int = 3
     federated_noise: float = 0.0
+    # demo only: delay every frame the server sends, to show a slow link on localhost
+    simulated_rtt_ms: float = 0.0
 
 
 ENGINE: web.AppKey[Engine] = web.AppKey("engine", Engine)
@@ -174,12 +178,29 @@ def create_app(
         conn_id = uuid.uuid4().hex[:12]
         outq: asyncio.Queue[Message] = asyncio.Queue()
 
+        delayq: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
+        rtt = cfg.simulated_rtt_ms / 1000
+
         async def writer() -> None:
             while True:
                 m = await outq.get()
                 data = encode(m)
                 metrics.bytes_out += len(data)
+                if rtt > 0:
+                    delayq.put_nowait((time.monotonic() + rtt, data))
+                else:
+                    await ws.send_bytes(data)
+
+        async def delayed_writer() -> None:
+            # the whole round trip is charged on the way back, in order
+            while True:
+                due, data = await delayq.get()
+                wait = due - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
                 await ws.send_bytes(data)
+
+        dtask = asyncio.create_task(delayed_writer()) if rtt > 0 else None
 
         wtask = asyncio.create_task(writer())
         out = outq.put_nowait
@@ -250,6 +271,10 @@ def create_app(
             wtask.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await wtask
+            if dtask is not None:
+                dtask.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await dtask
             if not authed:
                 log.info("connection %s closed before HELLO", conn_id)
         return ws
@@ -345,14 +370,41 @@ def create_app(
     hub.add_routes(app, auth=http_auth)
     app[HUB] = hub
 
+    async def demo_h(request: web.Request) -> web.Response:
+        """Demo backend only: the vocabulary and training text, for the browser drafter."""
+        from ..demo import corpus_tokens
+
+        if not isinstance(tokenizer, DemoTokenizer):
+            raise web.HTTPNotFound(text="not a demo server")
+        return web.json_response(
+            {"words": tokenizer.words, "corpus_tokens": corpus_tokens(tokenizer)}
+        )
+
+    app.router.add_get("/v1/demo", demo_h)
     app.router.add_get("/smp", smp)
     app.router.add_get("/metrics", metrics_h)
     app.router.add_get("/api/stats", stats_h)
     app.router.add_get("/healthz", health)
     app.router.add_get("/dashboard", dashboard)
 
+    async def demo_page(request: web.Request) -> web.Response:
+        """The browser demo (built from web/apps/demo), served so no npm is needed."""
+        name = request.match_info.get("file") or "index.html"
+        if name not in ("index.html", "main.js"):
+            raise web.HTTPNotFound()
+        if name == "index.html" and not request.path.endswith("/"):
+            qs = f"?{request.query_string}" if request.query_string else ""
+            raise web.HTTPFound("/demo/" + qs)
+        body = resources.files("specmesh.server").joinpath(f"static/demo/{name}").read_text()
+        ctype = "text/html" if name.endswith(".html") else "text/javascript"
+        return web.Response(text=body, content_type=ctype)
+
+    app.router.add_get("/demo", demo_page)
+    app.router.add_get("/demo/", demo_page)
+    app.router.add_get("/demo/{file}", demo_page)
+
     async def root(request: web.Request) -> web.Response:
-        raise web.HTTPFound("/dashboard")
+        raise web.HTTPFound("/demo/" if isinstance(tokenizer, DemoTokenizer) else "/dashboard")
 
     app.router.add_get("/", root)
 

@@ -107,3 +107,44 @@ export class TransformersDrafter implements Drafter {
     return SparseDist.fromDense(processLogits(last, params), this.opts.topK ?? 8);
   }
 }
+
+/**
+ * An n-gram drafter trained on a token sequence: counts which token follows each context of
+ * up to `order - 1` tokens and backs off to shorter contexts. Useful as a zero-download
+ * drafter for a known domain (the demo server publishes its training text at `/v1/demo`).
+ */
+export class NGramDrafter implements Drafter {
+  readonly name = "ngram";
+  readonly id = 5;
+  private tables: Map<string, Map<number, number>>[] = [];
+
+  constructor(
+    tokens: number[],
+    private order = 3,
+    private topK = 8,
+  ) {
+    for (let n = 0; n < order; n++) this.tables.push(new Map());
+    for (let i = 0; i < tokens.length; i++) {
+      for (let n = 0; n < order && i - n >= 0; n++) {
+        const key = tokens.slice(i - n, i).join(",");
+        const row = this.tables[n].get(key) ?? new Map<number, number>();
+        row.set(tokens[i], (row.get(tokens[i]) ?? 0) + 1);
+        this.tables[n].set(key, row);
+      }
+    }
+  }
+
+  async dist(context: number[], _params: SamplingParams): Promise<SparseDist | null> {
+    for (let n = Math.min(this.order - 1, context.length); n >= 1; n--) {
+      const row = this.tables[n].get(context.slice(context.length - n).join(","));
+      if (!row) continue;
+      const entries = [...row.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, this.topK);
+      const total = entries.reduce((s, [, c]) => s + c, 0);
+      return SparseDist.fromPairs(
+        entries.map(([t]) => t),
+        entries.map(([, c]) => c / total),
+      );
+    }
+    return null;
+  }
+}

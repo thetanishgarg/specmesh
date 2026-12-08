@@ -33,15 +33,25 @@ def cmd_serve(a: argparse.Namespace) -> int:
         target_step_ms=a.target_step_ms,
         max_nodes_per_session=a.max_nodes,
         max_context=a.max_context,
+        simulated_rtt_ms=a.simulate_rtt_ms,
     )
     from aiohttp import web
 
-    if a.backend == "toy":
+    backend: Any
+    if a.backend == "demo":
+        from .demo import DemoBackend
+
+        backend = DemoBackend(
+            step_base_s=a.toy_step_ms / 1000, step_per_node_s=a.toy_step_ms / 1000 / 200
+        )
+        tok = load_tokenizer("demo")
+        app = create_app(backend, tok, cfg)
+    elif a.backend == "toy":
         from .backends.toy import ToyBackend
         from .drafters.toy import ToySpec
 
         spec = ToySpec(vocab_size=a.vocab)
-        backend: Any = ToyBackend(
+        backend = ToyBackend(
             spec, step_base_s=a.toy_step_ms / 1000, step_per_node_s=a.toy_step_ms / 1000 / 200
         )
         tok = load_tokenizer("toy", a.vocab)
@@ -268,66 +278,10 @@ def cmd_doctor(a: argparse.Namespace) -> int:
 
 # ============================================================================ demo
 def cmd_demo(a: argparse.Namespace) -> int:
-    """Run a toy server and a drafting client in one process and print what happens."""
-    from aiohttp.test_utils import TestServer
+    """Race plain decoding against SpecMesh on a built-in model and show the result."""
+    from .demo.race import run_race
 
-    from .backends.toy import ToyBackend
-    from .bench.netem import PROFILES, DelayedConnection
-    from .client import DraftSession, Generation, WSConnection
-    from .drafters.toy import ToyDrafter, ToySpec
-    from .sampling import SamplingParams
-    from .server.app import ServerConfig, create_app
-    from .tokenizers import ToyTokenizer
-
-    async def run() -> None:
-        spec = ToySpec(vocab_size=512)
-        app = create_app(
-            ToyBackend(spec, step_base_s=0.02, step_per_node_s=1e-4),
-            ToyTokenizer(512),
-            ServerConfig(keys_db=":memory:"),
-        )
-        server = TestServer(app)
-        await server.start_server()
-        tok = ToyTokenizer(512)
-        for label, drafter in (
-            ("no drafting", None),
-            ("SpecMesh drafting", ToyDrafter(spec, noise=0.3)),
-        ):
-            ws = await WSConnection(str(server.make_url("/"))).connect()
-            conn = DelayedConnection(ws, PROFILES[a.link])
-            ds = DraftSession(
-                drafter,
-                use_lookup=drafter is not None,
-                pipelining=drafter is not None,
-                bandit_seed=0,
-            )
-            import time
-
-            t0 = time.perf_counter()
-            text = ""
-            n = 0
-            for p in range(a.requests):
-                gen = Generation(
-                    conn,
-                    ds,
-                    SamplingParams(temperature=0.0, max_tokens=a.tokens),
-                    prompt_tokens=[3 + p, 9, 27],
-                )
-                out = await gen.run()
-                n += len(out)
-                text = tok.decode(out)
-            dt = time.perf_counter() - t0
-            tpr = ds.stats.tokens / max(ds.stats.rounds, 1)
-            print(
-                f"{label:>18}: {n / dt:6.1f} tokens/s  {tpr:4.2f} tokens/round  "
-                f"(link {a.link}, simulated 20 ms target step)"
-            )
-            await conn.close()
-        print(f"\nlast output: {text[:120]}...")
-        await server.close()
-
-    asyncio.run(run())
-    return 0
+    return asyncio.run(run_race(link=a.link, tokens=a.tokens, prompt=a.prompt))
 
 
 # ============================================================================ main
@@ -340,7 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the verification server")
-    s.add_argument("--backend", choices=["toy", "hf", "vllm"], default="toy")
+    s.add_argument(
+        "--backend",
+        choices=["demo", "toy", "hf", "vllm"],
+        default="demo",
+        help="demo: readable built-in text model (no download); toy: synthetic test model",
+    )
     s.add_argument("--model", help="model id or path (hf, vllm)")
     s.add_argument("--tokenizer", help="tokenizer id or path (defaults to --model)")
     s.add_argument("--host", default="0.0.0.0")
@@ -357,7 +316,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dtype", default="auto", choices=["auto", "float32", "float16", "bfloat16"])
     s.add_argument("--vocab", type=int, default=512, help="toy backend vocabulary size")
     s.add_argument(
-        "--toy-step-ms", type=float, default=20.0, help="toy backend simulated step time"
+        "--toy-step-ms", type=float, default=20.0, help="demo/toy simulated GPU step time"
+    )
+    s.add_argument(
+        "--simulate-rtt-ms",
+        type=float,
+        default=0.0,
+        help="demo: delay every server frame, to show a slow network on localhost",
     )
     s.set_defaults(fn=cmd_serve)
 
@@ -424,10 +389,10 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--vocab", type=int, default=512)
     d.set_defaults(fn=cmd_doctor)
 
-    m = sub.add_parser("demo", help="toy server + drafting client in one process")
+    m = sub.add_parser("demo", help="race plain decoding against SpecMesh (no GPU, no download)")
     m.add_argument("--link", default="4g", choices=["lan", "wifi", "4g", "cross-region", "3g"])
-    m.add_argument("--tokens", type=int, default=64)
-    m.add_argument("--requests", type=int, default=3)
+    m.add_argument("--tokens", type=int, default=160)
+    m.add_argument("--prompt", default="Speculative decoding is")
     m.set_defaults(fn=cmd_demo)
     return p
 

@@ -44,7 +44,7 @@ version = { attr = "specmesh._version.__version__" }
 include = ["specmesh*"]
 
 [tool.setuptools.package-data]
-specmesh = ["server/static/*", "py.typed"]
+specmesh = ["server/static/*", "server/static/demo/*", "demo/*.txt", "py.typed"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

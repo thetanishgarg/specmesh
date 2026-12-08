@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="960" height="360" fill="#ffffff"/>
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#666666"/></marker>
+</defs>
+<text x="20" y="30" font-size="11" fill="#666666" font-weight="600" text-anchor="start">YOUR USERS' DEVICES · untrusted</text>
+<text x="400" y="30" font-size="11" fill="#666666" font-weight="600" text-anchor="start">EDGE · Rust</text>
+<text x="640" y="30" font-size="11" fill="#666666" font-weight="600" text-anchor="start">YOUR GPU SERVER</text>
+<rect x="20" y="46" width="300" height="64" rx="10" fill="#f4f6f9" stroke="#d0d7de"/>
+<text x="36" y="72" font-size="14" fill="#191919" font-weight="600" text-anchor="start">Mac / laptop</text>
+<text x="36" y="92" font-size="12" fill="#666666" font-weight="400" text-anchor="start">MLX, llama.cpp or PyTorch drafter</text>
+<rect x="20" y="124" width="300" height="64" rx="10" fill="#f4f6f9" stroke="#d0d7de"/>
+<text x="36" y="150" font-size="14" fill="#191919" font-weight="600" text-anchor="start">Phone / browser</text>
+<text x="36" y="170" font-size="12" fill="#666666" font-weight="400" text-anchor="start">WebGPU drafter, @specmesh/web</text>
+<rect x="20" y="202" width="300" height="64" rx="10" fill="#f4f6f9" stroke="#d0d7de"/>
+<text x="36" y="228" font-size="14" fill="#191919" font-weight="600" text-anchor="start">Any app</text>
+<text x="36" y="248" font-size="12" fill="#666666" font-weight="400" text-anchor="start">specmesh connect = OpenAI API</text>
+<rect x="400" y="92" width="170" height="120" rx="10" fill="#f4f6f9" stroke="#d0d7de"/>
+<text x="416" y="120" font-size="14" fill="#191919" font-weight="600" text-anchor="start">specmesh-gateway</text>
+<text x="416" y="142" font-size="12" fill="#666666" font-weight="400" text-anchor="start">QUIC + WebSocket</text>
+<text x="416" y="160" font-size="12" fill="#666666" font-weight="400" text-anchor="start">API keys, frame checks</text>
+<text x="416" y="178" font-size="12" fill="#666666" font-weight="400" text-anchor="start">sticky routing to the</text>
+<text x="416" y="194" font-size="12" fill="#666666" font-weight="400" text-anchor="start">replica with your cache</text>
+<rect x="640" y="46" width="300" height="220" rx="10" fill="#f4f6f9" stroke="#257de0"/>
+<text x="656" y="74" font-size="14" fill="#191919" font-weight="600" text-anchor="start">specmesh serve</text>
+<text x="656" y="96" font-size="12" fill="#666666" font-weight="400" text-anchor="start">verifies every draft tree in one</text>
+<text x="656" y="113" font-size="12" fill="#666666" font-weight="400" text-anchor="start">batched step of the big model</text>
+<rect x="656" y="128" width="268" height="40" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<text x="670" y="153" font-size="13" fill="#191919" font-weight="600" text-anchor="start">vLLM  ·  Transformers</text>
+<text x="656" y="192" font-size="12" fill="#666666" font-weight="400" text-anchor="start">publishes a price per guess:</text>
+<text x="656" y="209" font-size="12" fill="#666666" font-weight="400" text-anchor="start">devices send smaller trees</text>
+<text x="656" y="226" font-size="12" fill="#666666" font-weight="400" text-anchor="start">when the GPU is busy</text>
+<text x="656" y="252" font-size="12" fill="#257de0" font-weight="600" text-anchor="start">dashboard · Prometheus metrics</text>
+<path d="M322 78 C 360 78, 360 150, 398 150" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M322 156 C 360 156, 360 150, 398 150" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M322 234 C 360 234, 360 150, 398 150" fill="none" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M572 140 L638 140" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M638 166 L572 166" stroke="#666666" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="605" y="132" font-size="10.5" fill="#666666" font-weight="400" text-anchor="middle">draft trees</text>
+<text x="605" y="182" font-size="10.5" fill="#666666" font-weight="400" text-anchor="middle">verdicts</text>
+<rect x="20" y="290" width="920" height="52" rx="10" fill="#ffffff" stroke="#1a7f52"/>
+<text x="40" y="314" font-size="14" fill="#1a7f52" font-weight="700" text-anchor="start">✓ The output is exactly what the big model alone would produce.</text>
+<text x="40" y="332" font-size="12" fill="#666666" font-weight="400" text-anchor="start">A draft is kept only if the server's model agrees, so a slow, wrong or malicious device can never change the answer.</text>
+</svg>

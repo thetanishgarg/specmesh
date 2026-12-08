@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --outfile=dist/main.js --external:@huggingface/transformers && cp index.html dist/index.html"
+    "build": "esbuild src/main.ts --bundle --format=esm --target=es2022 --minify --outfile=dist/main.js --external:@huggingface/transformers && cp index.html dist/index.html && mkdir -p ../../../python/specmesh/server/static/demo && cp dist/index.html dist/main.js ../../../python/specmesh/server/static/demo/"
   },
   "dependencies": {
     "@specmesh/web": "1.0.0"

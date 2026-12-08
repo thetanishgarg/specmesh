@@ -65,7 +65,7 @@
   </section>
   <section>
     <h2>Acceptance by drafter</h2>
-    <table><thead><tr><th>Drafter id</th><th>Accepted / proposed</th></tr></thead><tbody id="drafters"></tbody></table>
+    <table><thead><tr><th>Drafter</th><th>Accepted / proposed</th></tr></thead><tbody id="drafters"></tbody></table>
   </section>
 </main>
 <script>
@@ -106,7 +106,8 @@ async function tick() {
     $("cond").textContent = fmt(s.conditional_rounds);
     $("bpt").textContent = fmt(s.bytes_per_token, 1);
     hist.push(s.tokens_per_round); if (hist.length > 120) hist.shift();
-    const rows = Object.entries(s.acceptance_by_drafter || {}).map(([k, v]) => `<tr><td>${k}</td><td>${fmt(100 * v, 1)}%</td></tr>`);
+    const NAMES = { 1: 'neural model', 2: 'prompt lookup', 3: 'JSON structure', 4: 'mixture', 5: 'n-gram' };
+    const rows = Object.entries(s.acceptance_by_drafter || {}).map(([k, v]) => `<tr><td>${NAMES[k] ?? 'drafter ' + k}</td><td>${fmt(100 * v, 1)}%</td></tr>`);
     $("drafters").innerHTML = rows.join("") || '<tr><td colspan="2">No drafts yet</td></tr>';
     draw();
   } catch (e) { $("dot").className = "dot off"; }

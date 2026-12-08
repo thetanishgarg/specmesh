@@ -95,7 +95,7 @@ Users served within p95 TPOT <= 60 ms (largest tested level):
 ## Reproduce
 
 ```bash
-pip install specmesh
+pip install "git+https://github.com/thetanishgarg/specmesh#subdirectory=python"   # PyPI: pip install specmesh
 specmesh bench sim --links wifi,4g,cross-region --users 1,4,16 --out results.json
 ```
 
