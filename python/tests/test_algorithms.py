@@ -71,13 +71,17 @@ def _run(
 
 
 def test_greedy_builder_accepts_multiple_tokens_per_round() -> None:
-    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48, time_budget=30.0)), GREEDY, lam=20.0)
+    tpr, size = _run(
+        TreeBuilder(limits=BuildLimits(max_nodes=48, time_budget=30.0)), GREEDY, lam=20.0
+    )
     assert size > 3
     assert tpr > 1.8
 
 
 def test_sampled_builder_produces_valid_trees_and_gains() -> None:
-    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0)), SAMPLED, lam=20.0)
+    tpr, size = _run(
+        TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0)), SAMPLED, lam=20.0
+    )
     assert size > 2
     assert tpr > 1.3
 
