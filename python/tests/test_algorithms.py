@@ -25,6 +25,8 @@ GREEDY = SamplingParams(temperature=0.0)
 SAMPLED = SamplingParams(temperature=1.0, seed=1)
 
 
+# trees here are checked for shape, not speed: a generous time budget keeps slow CI
+# runners from truncating them
 def _run(
     builder: TreeBuilder, params: SamplingParams, lam: float, rounds: int = 60, learn: bool = True
 ):
@@ -69,13 +71,13 @@ def _run(
 
 
 def test_greedy_builder_accepts_multiple_tokens_per_round() -> None:
-    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48)), GREEDY, lam=20.0)
+    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48, time_budget=30.0)), GREEDY, lam=20.0)
     assert size > 3
     assert tpr > 1.8
 
 
 def test_sampled_builder_produces_valid_trees_and_gains() -> None:
-    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2)), SAMPLED, lam=20.0)
+    tpr, size = _run(TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0)), SAMPLED, lam=20.0)
     assert size > 2
     assert tpr > 1.3
 
