@@ -298,9 +298,7 @@ class Engine:
                 if len(tree)
                 else np.zeros((0, len(root_p)))
             )
-            res = verify_sampled(
-                tree, root_p, node_p, s.rng, trust_q=self.trust_client_draft_probs
-            )
+            res = verify_sampled(tree, root_p, node_p, s.rng, trust_q=self.trust_client_draft_probs)
             final_dist = root_p if res.final_from < 0 else node_p[res.final_from]
         kept: list[int] = []
         reason = FinishReason.NONE
