@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from ..backends.hf import crop_cache
+from ..backends.hf import crop_cache, forward_options
 from .base import Drafter
 
 
@@ -33,7 +33,7 @@ class HFDrafter(Drafter):
         from transformers import AutoModelForCausalLM
 
         if isinstance(model, str):
-            self.model = AutoModelForCausalLM.from_pretrained(model)
+            self.model = AutoModelForCausalLM.from_pretrained(model, dtype="auto")
         else:
             self.model = model
         if adapter:
@@ -62,11 +62,12 @@ class HFDrafter(Drafter):
     def _forward(self, ids, cache):
         import torch
 
+        name, can_keep = forward_options(self.model)
+        kwargs: dict[str, Any] = {name: cache, "use_cache": True}
+        if can_keep:
+            kwargs["logits_to_keep"] = 1
         with torch.no_grad():
-            try:
-                return self.model(input_ids=ids, cache=cache, use_cache=True)
-            except TypeError:
-                return self.model(input_ids=ids, past_key_values=cache, use_cache=True)
+            return self.model(input_ids=ids, **kwargs)
 
     def logits(self, context: Sequence[int]) -> np.ndarray:
         import torch

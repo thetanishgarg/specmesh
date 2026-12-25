@@ -7,6 +7,7 @@ import asyncio
 import importlib
 import json
 import logging
+import os
 import sys
 from typing import Any
 
@@ -34,6 +35,8 @@ def cmd_serve(a: argparse.Namespace) -> int:
         max_nodes_per_session=a.max_nodes,
         max_context=a.max_context,
         simulated_rtt_ms=a.simulate_rtt_ms,
+        strict_sampling=a.strict_sampling,
+        session_idle_s=a.session_idle_s,
     )
     from aiohttp import web
 
@@ -66,6 +69,8 @@ def cmd_serve(a: argparse.Namespace) -> int:
         backend = HFBackend(
             a.model, device=a.device, dtype=a.dtype, tokenizer_eos=list(tok.eos_token_ids)
         )
+        if backend.max_context:
+            cfg.max_context = min(cfg.max_context, int(backend.max_context))
         app = create_app(backend, tok, cfg)
     elif a.backend == "vllm":
         if not a.model:
@@ -74,7 +79,20 @@ def cmd_serve(a: argparse.Namespace) -> int:
         from .vllm_plugin.engine import build_vllm_engine
 
         tok = load_tokenizer(a.tokenizer or a.model)
-        engine = build_vllm_engine(a.model, tok, num_speculative_tokens=a.spec_tokens)
+        try:
+            engine_args = json.loads(a.engine_args)
+            if not isinstance(engine_args, dict):
+                raise ValueError("expected a JSON object")
+        except ValueError as e:
+            print(f"--engine-args: {e}", file=sys.stderr)
+            return 2
+        engine = build_vllm_engine(
+            a.model,
+            tok,
+            num_speculative_tokens=a.spec_tokens,
+            engine_kwargs=engine_args,
+            max_context=a.max_context,
+        )
         app = create_app(None, tok, cfg, engine=engine)
     else:  # pragma: no cover - argparse restricts choices
         return 2
@@ -86,7 +104,11 @@ def cmd_serve(a: argparse.Namespace) -> int:
         a.host,
         a.port,
     )
-    web.run_app(app, host=a.host, port=a.port, print=None)
+    if not a.auth and a.host not in ("127.0.0.1", "localhost", "::1"):
+        logging.getLogger("specmesh").warning(
+            "no --auth: anyone who can reach %s:%d can use this model", a.host, a.port
+        )
+    web.run_app(app, host=a.host, port=a.port, print=None, shutdown_timeout=20)
     return 0
 
 
@@ -132,13 +154,18 @@ def cmd_keys(a: argparse.Namespace) -> int:
         if not a.name:
             print("name required", file=sys.stderr)
             return 2
-        print(ks.create(a.name, rpm=a.rpm))
+        try:
+            print(ks.create(a.name, rpm=a.rpm))
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
     elif a.action == "list":
         for name, rpm, _created, revoked in ks.list():
             print(f"{name}\trpm={rpm}\t{'revoked' if revoked else 'active'}")
     elif a.action == "revoke":
         n = ks.revoke(a.name or "")
         print(f"revoked {n} key(s)")
+        return 0 if n else 1
     return 0
 
 
@@ -252,11 +279,15 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     except Exception:
         pass
     if a.server:
-        from .client.connection import WSConnection
+        from .client.connection import ServerError, WSConnection
         from .tokenizers import load_tokenizer
 
         async def probe() -> int:
-            conn = await WSConnection(a.server, api_key=a.api_key).connect()
+            try:
+                conn = await WSConnection(a.server, api_key=a.api_key).connect()
+            except ServerError as e:
+                print(f"  server: FAILED - {e}")
+                return 1
             i = conn.info
             print(f"  server: model={i.model} version={i.server_version} tokenizer={i.tokenizer}")
             await asyncio.sleep(2.5)
@@ -312,6 +343,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--spec-tokens", type=int, default=8, help="vLLM: drafted tokens verified per step"
     )
+    s.add_argument(
+        "--engine-args",
+        default="{}",
+        help="vLLM: JSON of extra engine arguments, "
+        'e.g. \'{"tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}\'',
+    )
+    s.add_argument(
+        "--strict-sampling",
+        action="store_true",
+        help="draw sampled tokens on the server only, so that not even a client lying about "
+        "its draft distribution can bias its output (accepts somewhat fewer drafts)",
+    )
+    s.add_argument(
+        "--session-idle-s",
+        type=float,
+        default=600.0,
+        help="free a generation whose client has sent nothing for this long",
+    )
     s.add_argument("--device", default=None)
     s.add_argument("--dtype", default="auto", choices=["auto", "float32", "float16", "bfloat16"])
     s.add_argument("--vocab", type=int, default=512, help="toy backend vocabulary size")
@@ -331,13 +380,19 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--drafter",
         default="none",
-        help="toy[:noise] | hf:<model> | mlx:<model> | gguf:<file> | none",
+        help="hf:<model> | mlx:<model> | gguf:<file> | none (lookup drafting only) | demo | toy",
     )
     c.add_argument(
-        "--tokenizer", default="toy", help="toy | byte | <hf id or path> (must match the server)"
+        "--tokenizer",
+        default="demo",
+        help="<hf id or path> | demo | toy | byte (must match the server)",
     )
     c.add_argument("--adapter", default=None, help="LoRA adapter for the drafter")
-    c.add_argument("--api-key", default=None)
+    c.add_argument(
+        "--api-key",
+        default=os.environ.get("SPECMESH_API_KEY"),
+        help="or set SPECMESH_API_KEY, which other users of this machine cannot see",
+    )
     c.add_argument("--host", default="127.0.0.1")
     c.add_argument("--port", type=int, default=8643)
     c.add_argument("--no-pipelining", action="store_true")
@@ -372,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--tokenizer", default="toy")
     b.add_argument("--vocab", type=int, default=512)
     b.add_argument("--prompts", default=None, help="file with one prompt per line (remote mode)")
-    b.add_argument("--api-key", default=None)
+    b.add_argument("--api-key", default=os.environ.get("SPECMESH_API_KEY"))
     b.set_defaults(fn=cmd_bench)
 
     r = sub.add_parser("replay", help="exact replay analysis of acceptance traces (.npz)")
@@ -384,7 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     d = sub.add_parser("doctor", help="check the environment (and optionally a server)")
     d.add_argument("--server", default=None)
-    d.add_argument("--api-key", default=None)
+    d.add_argument("--api-key", default=os.environ.get("SPECMESH_API_KEY"))
     d.add_argument("--tokenizer", default=None)
     d.add_argument("--vocab", type=int, default=512)
     d.set_defaults(fn=cmd_doctor)

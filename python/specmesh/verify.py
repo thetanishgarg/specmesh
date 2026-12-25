@@ -14,13 +14,22 @@ sampling) over the tree. At a node with target distribution ``p`` and child draw
         otherwise r <- max(0, r - q) / (1 - sum_x min(r(x), q(x)))
     if every draw was rejected, sample the next token from r
 
-Each step is ordinary speculative sampling with target ``r`` and proposal ``q`` (Leviathan
-et al., 2023, Lemma 1), so the emitted token is distributed exactly as ``p``. Shuffling the
-collapsed multiset restores the exchangeable order of the original i.i.d. draws.
+The proof needs ``q`` to be the distribution the drafts really were drawn from, which the
+server cannot check. A client that lies about ``q`` can bias *its own* output within the
+support of ``p``. :func:`verify_coupled` has no such assumption: the server samples each
+token from ``p`` itself and uses the tree only to know which positions it already scored.
+It accepts somewhat fewer drafts, is exact for any client, and with one random number per
+token its output for a given seed does not depend on the drafts at all.
+
+Each step of the rejection sampler is ordinary speculative sampling with target ``r`` and
+proposal ``q`` (Leviathan et al., 2023, Lemma 1), so the emitted token is
+distributed exactly as ``p``. Shuffling the collapsed multiset restores the exchangeable order
+of the original i.i.d. draws.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -69,13 +78,54 @@ def verify_greedy(tree: DraftTree, root_argmax: int, node_argmax: np.ndarray) ->
         target = int(node_argmax[cur])
 
 
+NodeDists = np.ndarray | Callable[[int], np.ndarray]
+"""Target distribution after each node: an ``[n, V]`` array, or a function of the node index
+(so that a server only processes the logits of nodes the verifier actually reaches)."""
+
+
+def _at(node_p: NodeDists, i: int) -> np.ndarray:
+    return np.asarray(node_p(i) if callable(node_p) else node_p[i], dtype=np.float64)
+
+
+def verify_coupled(
+    tree: DraftTree, root_p: np.ndarray, node_p: NodeDists, rng: np.random.Generator
+) -> VerifyResult:
+    """Sampled verification that trusts nothing the client says.
+
+    Draws every token from the target with exactly one ``rng`` call per emitted token, and
+    follows the tree while the drawn token happens to have been drafted. The output is the
+    same as plain sampling with the same generator, whatever the tree.
+    """
+    cmap = tree.children_map()
+    cur = -1
+    p = np.asarray(root_p, dtype=np.float64)
+    accepted: list[int] = []
+    tokens: list[int] = []
+    tried: list[tuple[int, bool]] = []
+    while True:
+        tok = sample_dense(p, rng)
+        tokens.append(tok)
+        kids = cmap.get(cur, [])
+        match = -1
+        for c in kids:
+            ok = tree.nodes[c].token == tok
+            tried.append((c, ok))
+            if ok:
+                match = c
+        if match < 0:
+            return VerifyResult(accepted, tokens, cur, bonus=not kids, tried=tried)
+        accepted.append(match)
+        cur = match
+        p = _at(node_p, cur)
+
+
 def verify_sampled(
     tree: DraftTree,
     root_p: np.ndarray,
-    node_p: np.ndarray,
+    node_p: NodeDists,
     rng: np.random.Generator,
 ) -> VerifyResult:
-    """Sampled verification. ``node_p[i]`` is the processed target distribution after node i."""
+    """Sampled verification. ``node_p`` gives the processed target distribution after a node."""
     cmap = tree.children_map()
     cur = -1
     p = np.asarray(root_p, dtype=np.float64)
@@ -119,4 +169,4 @@ def verify_sampled(
             return VerifyResult(accepted, tokens, cur, bonus=False, tried=tried)
         accepted.append(chosen)
         cur = chosen
-        p = np.asarray(node_p[cur], dtype=np.float64)
+        p = _at(node_p, cur)

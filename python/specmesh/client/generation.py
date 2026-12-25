@@ -16,9 +16,11 @@ Correctness never depends on any of this: the server verifies every token.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,15 +36,18 @@ from ..algorithms.tree_builder import (
     TreeBuilder,
     guess_outcomes,
 )
-from ..chainhash import ChainHash
+from ..chainhash import ChainHash, extend
 from ..drafters.base import Drafter
 from ..drafters.lookup import LookupDrafter
 from ..drafters.mixture import MixtureDrafter
 from ..drafters.structured import StructuredDrafter
+from ..errors import ConnectionLost, ServerError
 from ..protocol import DraftTreeMsg, FinishReason, VerdictMsg
 from ..sampling import SamplingParams
 from ..tree import DraftTree
 from .connection import Connection
+
+log = logging.getLogger("specmesh.client")
 
 
 class DraftSession:
@@ -101,6 +106,7 @@ class DraftSession:
     def apply_policy(self, conn: Connection) -> None:
         p = conn.policy
         lim = self.builder.limits
+        self.builder.vocab_size = conn.info.vocab_size
         lim.max_nodes = max(0, p.max_nodes)
         lim.max_depth = max(1, p.max_depth)
         self.cost.update_verify(p.verify_us_base / 1e6, p.verify_us_per_node / 1e6)
@@ -130,14 +136,22 @@ class _Inflight:
     belief: float
     sent: float
     conditional: bool
-    assume_hash: bytes = b""
     valid: bool = True
     guess: tuple[list[int], float] | None = None
     guessed: bool = False
+    base_hash: bytes = b""  # chain hash of ``base``
     depends_on: int = 0  # epoch whose outcome a conditional tree assumes
 
 
 class Generation:
+    """One request.
+
+    If the connection drops, the generation reconnects and asks the server to continue from
+    the tokens already received (``max_resumes`` times without progress in between). When it
+    cannot finish, ``finish_reason`` is ``ERROR`` and ``error`` says why: the output so far is
+    correct but incomplete.
+    """
+
     def __init__(
         self,
         conn: Connection,
@@ -149,6 +163,8 @@ class Generation:
         messages: list[dict[str, Any]] | None = None,
         json_keys: Sequence[str] | None = None,
         want_soft_labels: bool = False,
+        max_resumes: int = 4,
+        verdict_timeout: float = 300.0,
     ) -> None:
         self.conn = conn
         self.ds = ds
@@ -156,6 +172,10 @@ class Generation:
         self._prompt = (prompt_tokens, prompt, messages)
         self.json_keys = list(json_keys) if json_keys else None
         self.want_soft_labels = want_soft_labels
+        self.max_resumes = max_resumes
+        self.verdict_timeout = verdict_timeout
+        self.resumes = 0
+        self.error = ""
         self.finish_reason = FinishReason.NONE
         self.output: list[int] = []
         self.prompt_tokens: list[int] = []
@@ -187,19 +207,64 @@ class Generation:
 
     # ------------------------------------------------------------------ main loop
     async def stream(self) -> AsyncIterator[list[int]]:
+        failures = 0
+        while True:
+            have = len(self.output)
+            try:
+                async with contextlib.aclosing(self._attempt()) as steps:
+                    async for toks in steps:
+                        yield toks
+                return
+            except ConnectionLost as e:
+                failures = 1 if len(self.output) > have else failures + 1
+                if failures > self.max_resumes:
+                    self._fail(str(e))
+                    if not self.output:
+                        raise
+                    return
+                log.warning("%s; reconnecting (attempt %d)", e, failures)
+            await asyncio.sleep(min(0.25 * 2 ** (failures - 1), 5.0))
+            model = (self.conn.info.model, self.conn.info.tokenizer)
+            try:
+                await self.conn.ensure_connected()
+            except ConnectionLost:
+                continue  # still down: the next attempt fails and counts
+            except ServerError as e:
+                self._fail(str(e))
+                return
+            if self.output and model != (self.conn.info.model, self.conn.info.tokenizer):
+                self._fail(f"the server switched from {model[0]} to {self.conn.info.model}")
+                return
+            self.resumes += 1
+
+    def _fail(self, message: str) -> None:
+        self.finish_reason = FinishReason.ERROR
+        self.error = message or "the server failed this request"
+
+    async def _attempt(self) -> AsyncGenerator[list[int], None]:
+        """Run the request, or the rest of it, over the current connection."""
         ds = self.ds
         conn = self.conn
-        pt, ptext, pmsgs = self._prompt
-        opened = await conn.open_generation(
-            self.params,
-            prompt_tokens=pt,
-            prompt=ptext,
-            messages=pmsgs,
-            want_soft_labels=self.want_soft_labels,
-        )
+        done = len(self.output)
+        if done:
+            opened = await conn.open_generation(
+                self.params,
+                prompt_tokens=self.prompt_tokens + self.output,
+                want_soft_labels=self.want_soft_labels,
+                resume_from=done,
+            )
+        else:
+            pt, ptext, pmsgs = self._prompt
+            opened = await conn.open_generation(
+                self.params,
+                prompt_tokens=pt,
+                prompt=ptext,
+                messages=pmsgs,
+                want_soft_labels=self.want_soft_labels,
+            )
+            self.prompt_tokens = list(opened.prompt_tokens)
         rid = opened.request_id
-        self.prompt_tokens = list(opened.prompt_tokens)
-        committed = list(self.prompt_tokens)
+        committed = list(opened.prompt_tokens)
         chain = ChainHash(committed)
         self._lookup = LookupDrafter() if ds.use_lookup else None
         if self._lookup is not None:
@@ -207,9 +272,9 @@ class Generation:
         self._structured = None
         if self.json_keys and ds.tokenizer is not None:
             self._structured = StructuredDrafter(ds.tokenizer, self.json_keys)
-            self._structured.start(len(committed))
-        if ds.base_drafter is not None:
-            ds.base_drafter.reset()
+            self._structured.start(len(self.prompt_tokens))
+        # the drafter keeps its cache: it reuses the common prefix, so the next turn of a chat
+        # does not start cold, and other generations may be using it right now
         arms = self._arms()
         inflight: OrderedDict[int, _Inflight] = OrderedDict()
         epoch = 0
@@ -223,15 +288,28 @@ class Generation:
                 return BuiltTree(DraftTree())
             lam = ds.tracker(ds.regime.belief)
             belief = ds.regime.belief
-            return await loop.run_in_executor(
-                ds.pool,
-                lambda: ds.builder.build(
-                    base, drafter, self.params, lam=lam, belief=belief, cost=ds.cost
-                ),
-            )
+            try:
+                return await loop.run_in_executor(
+                    ds.pool,
+                    lambda: ds.builder.build(
+                        base, drafter, self.params, lam=lam, belief=belief, cost=ds.cost
+                    ),
+                )
+            except Exception:  # out of memory, context too long for the small model...
+                return drafter_failed(arm)
+
+        def drafter_failed(arm: str) -> BuiltTree:
+            log.exception("drafter %r failed; continuing this request without it", arm)
+            arms.pop(arm, None)
+            if arm == "neural":
+                arms.pop("mix", None)
+            if self.ds.base_drafter is not None:
+                with contextlib.suppress(Exception):
+                    self.ds.base_drafter.reset()
+            return BuiltTree(DraftTree())
 
         async def send(
-            base: list[int], *, conditional: bool, assume_hash: bytes = b"", depends_on: int = 0
+            base: list[int], base_hash: bytes, *, conditional: bool, depends_on: int = 0
         ) -> None:
             nonlocal epoch
             ds.apply_policy(conn)
@@ -253,7 +331,7 @@ class Generation:
                 tree=built.tree,
                 sampled=not self.params.greedy,
                 conditional=conditional,
-                assume_hash=assume_hash,
+                assume_hash=base_hash if conditional else b"",
                 draft_us=int(built.seconds * 1e6),
             )
             inflight[epoch] = _Inflight(
@@ -265,7 +343,7 @@ class Generation:
                 ds.regime.belief,
                 time.perf_counter(),
                 conditional,
-                assume_hash,
+                base_hash=base_hash,
                 depends_on=depends_on,
             )
             ds.stats.nodes_sent += len(built.tree)
@@ -279,7 +357,7 @@ class Generation:
         try:
             while True:
                 if not any(f.valid for f in inflight.values()):
-                    await send(committed, conditional=False)
+                    await send(committed, chain.digest, conditional=False)
                 # pipelining: speculate on the outcome of the newest real (or still-valid) tree
                 newest = next(reversed(inflight.values())) if inflight else None
                 room = max(1, conn.policy.max_inflight) - sum(f.valid for f in inflight.values())
@@ -308,7 +386,11 @@ class Generation:
                             belief=nf.belief,
                         )
 
-                    guesses = await loop.run_in_executor(ds.pool, guess)
+                    try:
+                        guesses = await loop.run_in_executor(ds.pool, guess)
+                    except Exception:
+                        drafter_failed(newest.arm)
+                        guesses = []
                     for toks, prob in guesses:
                         if not self._room_for(committed, newest.base, toks):
                             continue
@@ -316,13 +398,26 @@ class Generation:
                         assumed = newest.base + toks
                         await send(
                             assumed,
+                            extend(newest.base_hash, toks),
                             conditional=True,
-                            assume_hash=ChainHash(assumed).digest,
                             depends_on=newest.epoch,
                         )
-                v: VerdictMsg = await opened.verdicts.get()
-                if v.request_id == 0:  # connection lost
-                    self.finish_reason = FinishReason.ERROR
+                try:
+                    v: VerdictMsg = await asyncio.wait_for(
+                        opened.verdicts.get(), self.verdict_timeout
+                    )
+                except asyncio.TimeoutError as e:
+                    raise ServerError(
+                        f"no verdict from the server within {self.verdict_timeout:.0f} s"
+                    ) from e
+                if v.request_id == 0:
+                    raise ConnectionLost("connection lost")
+                if v.finished and v.finish_reason in (
+                    FinishReason.ERROR,
+                    FinishReason.CANCELLED,
+                    FinishReason.NONE,
+                ):
+                    self._fail(conn.error_for(rid))
                     return
                 rec = inflight.pop(v.epoch, None)
                 if v.stale or (rec is None and not v.tokens):
@@ -352,7 +447,7 @@ class Generation:
                     if not f.conditional:
                         f.valid = False
                     elif f.depends_on == v.epoch:
-                        f.valid = f.assume_hash == chain.digest
+                        f.valid = f.base_hash == chain.digest
                     else:
                         dep = inflight.get(f.depends_on)
                         f.valid = dep is not None and dep.valid

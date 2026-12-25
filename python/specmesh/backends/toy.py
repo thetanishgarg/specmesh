@@ -50,9 +50,11 @@ class ToyBackend(TargetBackend):
         state.pending = []
         return TargetScores(root, nodes)
 
-    def score_batch(self, items: list[tuple[BackendState, DraftTree]]) -> list[TargetScores]:
+    def score_batch(
+        self, items: list[tuple[BackendState, DraftTree]]
+    ) -> list[TargetScores | Exception]:
         t0 = time.perf_counter()
-        out = [self.score(s, t) for s, t in items]
+        out = super().score_batch(items)
         if self.step_base_s or self.step_per_node_s:
             n = sum(len(t) + 1 for _, t in items)
             model = self.step_base_s + self.step_per_node_s * n

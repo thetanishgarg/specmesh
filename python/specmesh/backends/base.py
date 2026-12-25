@@ -46,8 +46,18 @@ class TargetBackend(ABC):
     def score(self, state: BackendState, tree: DraftTree) -> TargetScores:
         """Root and per-node next-token logits for ``tree`` hanging off ``state.tokens``."""
 
-    def score_batch(self, items: list[tuple[BackendState, DraftTree]]) -> list[TargetScores]:
-        return [self.score(s, t) for s, t in items]
+    def score_batch(
+        self, items: list[tuple[BackendState, DraftTree]]
+    ) -> list[TargetScores | Exception]:
+        """Score every item. A failure is returned in that item's place, so one request that
+        cannot be scored does not take down the others sharing the step."""
+        out: list[TargetScores | Exception] = []
+        for s, t in items:
+            try:
+                out.append(self.score(s, t))
+            except Exception as e:
+                out.append(e)
+        return out
 
     def commit(self, state: BackendState, tokens: Sequence[int]) -> None:
         state.tokens.extend(int(t) for t in tokens)

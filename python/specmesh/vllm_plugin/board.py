@@ -28,6 +28,16 @@ def _key(request_id: str) -> int:
     return k or 1  # 0 marks an empty slot
 
 
+def lookup_ids(vllm_request_id: str) -> tuple[str, ...]:
+    """Board ids a request inside vLLM may have been written under.
+
+    vLLM appends ``-xxxxxxxx`` (8 random characters) to the id it was given, unless
+    ``VLLM_DISABLE_REQUEST_ID_RANDOMIZATION`` is set.
+    """
+    head, sep, tail = vllm_request_id.rpartition("-")
+    return (head, vllm_request_id) if sep and len(tail) == 8 else (vllm_request_id,)
+
+
 @dataclass
 class Draft:
     base_len: int
@@ -62,10 +72,9 @@ class DraftBoard:
             _, k, *_ = _HEAD.unpack_from(self.buf, off)
             if k == key:
                 return s
+            # keep looking past an empty slot: a neighbour that closed leaves a hole
             if k == 0 and empty is None:
                 empty = s
-                if not for_write:
-                    return None
         return empty if for_write else None
 
     def write(self, request_id: str, base_len: int, tokens: list[int], epoch: int = 0) -> bool:
@@ -83,6 +92,10 @@ class DraftBoard:
         struct.pack_into(f"<{len(toks)}I", self.buf, off + _HEAD.size, *toks)
         struct.pack_into("<I", self.buf, off, (version + 2) & 0xFFFFFFFF)  # even: stable
         return True
+
+    def read_vllm(self, vllm_request_id: str) -> Draft | None:
+        """The draft for a request, given the id vLLM's workers know it by."""
+        return next((d for i in lookup_ids(vllm_request_id) if (d := self.read(i))), None)
 
     def read(self, request_id: str, retries: int = 4) -> Draft | None:
         key = _key(request_id)

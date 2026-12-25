@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 
 _SYLLABLES = [
@@ -51,6 +51,35 @@ class Tokenizer(Protocol):
 
 def _fp(obj: Any) -> str:
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def normalize_messages(messages: Any) -> list[dict[str, Any]]:
+    """Chat messages with plain-string content.
+
+    Accepts the OpenAI forms ``"content": "text"``, ``null`` and a list of text parts. Raises
+    ``ValueError`` for anything else (an image part, a missing role), which callers report as
+    a bad request instead of failing inside a chat template.
+    """
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages must be a non-empty list")
+    out = []
+    for i, m in enumerate(messages):
+        if not isinstance(m, dict) or not isinstance(m.get("role"), str):
+            raise ValueError(f"messages[{i}] must be an object with a role")
+        c = m.get("content")
+        if c is None:
+            c = ""
+        elif isinstance(c, list):
+            if not all(
+                isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text"), str)
+                for p in c
+            ):
+                raise ValueError(f"messages[{i}]: only text content is supported")
+            c = "".join(p["text"] for p in c)
+        elif not isinstance(c, str):
+            raise ValueError(f"messages[{i}].content must be text")
+        out.append({**m, "content": c})
+    return out
 
 
 class ToyTokenizer:
@@ -131,6 +160,7 @@ class HFTokenizer:
 
         self.tok = AutoTokenizer.from_pretrained(name_or_path, **kwargs)
         self.name = name_or_path
+        self._fingerprint: str | None = None
         self.vocab_size = len(self.tok)
         eos = self.tok.eos_token_id
         ids = {eos} if isinstance(eos, int) else set(eos or [])
@@ -148,16 +178,18 @@ class HFTokenizer:
     def chat(self, messages: list[dict[str, Any]]) -> list[int]:
         if getattr(self.tok, "chat_template", None):
             out = self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
-            if isinstance(out, dict):
+            if isinstance(out, Mapping):  # transformers 5 returns a BatchEncoding by default
                 out = out["input_ids"]
-            return list(out)
+            return [int(t) for t in out]  # type: ignore[arg-type]
         text = "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
         return self.tok.encode(text)
 
     @property
     def fingerprint(self) -> str:
-        vocab = self.tok.get_vocab()
-        return "hf-" + _fp(sorted(vocab.items(), key=lambda kv: kv[1]))
+        if self._fingerprint is None:  # hashing 150k entries takes a while: once is enough
+            vocab = self.tok.get_vocab()
+            self._fingerprint = "hf-" + _fp(sorted(vocab.items(), key=lambda kv: (kv[1], kv[0])))
+        return self._fingerprint
 
 
 def load_tokenizer(spec: str, vocab_size: int = 512) -> Tokenizer:
@@ -174,27 +206,28 @@ def load_tokenizer(spec: str, vocab_size: int = 512) -> Tokenizer:
 
 
 class IncrementalDecoder:
-    """Turns a growing token list into text deltas without breaking multi-byte characters."""
+    """Turns a growing token list into text deltas without breaking multi-byte characters.
+
+    Only a short window is decoded per push (the tokens since the last clean boundary plus the
+    ones before it, which fix spacing), so long outputs cost the same per token as short ones.
+    Call :meth:`flush` at the end: text held back as a possibly incomplete character is
+    emitted there.
+    """
 
     def __init__(self, tok: Tokenizer) -> None:
         self.tok = tok
         self.tokens: list[int] = []
-        self.emitted = ""
+        self._start = 0  # window start
+        self._read = 0  # tokens before this are fully emitted
 
-    def push(self, tokens: Sequence[int]) -> str:
+    def push(self, tokens: Sequence[int], final: bool = False) -> str:
         self.tokens.extend(tokens)
-        text = self.tok.decode(self.tokens)
-        if text.endswith("�"):
-            return ""  # wait for the rest of a multi-byte character
-        if not text.startswith(self.emitted):
-            # tokenizers may rewrite earlier text (rare); emit the new tail conservatively
-            common = 0
-            for a, b in zip(text, self.emitted, strict=False):
-                if a != b:
-                    break
-                common += 1
-            delta = text[common:]
-        else:
-            delta = text[len(self.emitted) :]
-        self.emitted = text
-        return delta
+        before = self.tok.decode(self.tokens[self._start : self._read])
+        text = self.tok.decode(self.tokens[self._start :])
+        if len(text) <= len(before) or (text.endswith("\ufffd") and not final):
+            return ""  # nothing visible yet, or the middle of a multi-byte character
+        self._start, self._read = self._read, len(self.tokens)
+        return text[len(before) :]
+
+    def flush(self) -> str:
+        return self.push([], final=True)

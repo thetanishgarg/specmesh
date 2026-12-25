@@ -8,6 +8,7 @@ server-side lookup drafter) and in ``specmesh connect`` (remote server, local dr
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -17,9 +18,10 @@ from typing import Any
 
 from aiohttp import web
 
+from ..errors import GenerationRejected, ServerError
 from ..protocol import FinishReason
 from ..sampling import SamplingParams
-from ..tokenizers import IncrementalDecoder, Tokenizer
+from ..tokenizers import IncrementalDecoder, Tokenizer, normalize_messages
 
 
 @dataclass
@@ -27,6 +29,7 @@ class GenRequest:
     params: SamplingParams
     messages: list[dict[str, Any]] | None = None
     prompt: str | None = None
+    prompt_tokens: list[int] | None = None
     json_keys: list[str] | None = None
 
 
@@ -38,29 +41,75 @@ class GenHandle:
         stream: AsyncIterator[list[int]],
         prompt_len: Callable[[], int],
         finish: Callable[[], FinishReason],
+        error: Callable[[], str] = lambda: "",
     ):
         self.stream = stream
         self.prompt_len = prompt_len
         self.finish = finish
+        self.error = error  # why it ended, when ``finish()`` is ERROR
 
 
 GenerateFn = Callable[[GenRequest], Awaitable[GenHandle]]
-AuthFn = Callable[[web.Request], Awaitable[None]]
+AuthFn = Callable[[web.Request], Awaitable[Any]]
+
+_UNSUPPORTED = {
+    "n": lambda v: v not in (None, 1),
+    "best_of": lambda v: v not in (None, 1),
+    "tools": bool,
+    "functions": bool,
+    "logprobs": lambda v: v not in (None, False),
+    "top_logprobs": bool,
+    "logit_bias": bool,
+    "presence_penalty": bool,
+    "frequency_penalty": bool,
+    "echo": bool,
+    "suffix": bool,
+}
+
+
+def _error(status: int, message: str, kind: str = "invalid_request_error") -> web.HTTPException:
+    """An OpenAI-style JSON error."""
+    cls: dict[int, type[web.HTTPException]] = {
+        400: web.HTTPBadRequest,
+        401: web.HTTPUnauthorized,
+        429: web.HTTPTooManyRequests,
+        502: web.HTTPBadGateway,
+        503: web.HTTPServiceUnavailable,
+    }
+    return cls[status](text=json.dumps(error_body(message, kind)), content_type="application/json")
+
+
+def error_body(message: str, kind: str) -> dict[str, Any]:
+    return {"error": {"message": message, "type": kind, "param": None, "code": None}}
+
+
+def _as_http(e: Exception) -> web.HTTPException:
+    if isinstance(e, GenerationRejected):
+        if e.overloaded:
+            return _error(503, str(e), "overloaded_error")
+        return _error(400, str(e))
+    return _error(502, f"generation failed: {e}", "server_error")
 
 
 def _finish_name(r: FinishReason) -> str:
-    return {FinishReason.STOP: "stop", FinishReason.LENGTH: "length"}.get(r, "stop")
+    return "length" if r == FinishReason.LENGTH else "stop"
 
 
 def parse_params(body: dict[str, Any], default_max: int = 256) -> SamplingParams:
+    for name, used in _UNSUPPORTED.items():
+        if used(body.get(name)):
+            raise ValueError(f"{name!r} is not supported by this server")
+    if (body.get("response_format") or {}).get("type") == "json_object":
+        raise ValueError("response_format json_object is not supported by this server")
     stop = body.get("stop") or ()
     if isinstance(stop, str):
         stop = (stop,)
-    max_tokens = body.get("max_completion_tokens") or body.get("max_tokens") or default_max
+    given = (body.get("max_completion_tokens"), body.get("max_tokens"), default_max)
+    max_tokens = next(v for v in given if v is not None)
     temperature = body.get("temperature")
     sp = SamplingParams(
         temperature=1.0 if temperature is None else float(temperature),
-        top_p=float(body.get("top_p", 1.0) or 1.0),
+        top_p=1.0 if body.get("top_p") is None else float(body["top_p"]),
         top_k=int(body.get("top_k", 0) or 0),
         seed=body.get("seed"),
         max_tokens=int(max_tokens),
@@ -78,6 +127,21 @@ def _json_keys(body: dict[str, Any]) -> list[str] | None:
         if isinstance(props, dict) and props:
             return list(props)
     return None
+
+
+def _completion_request(prompt: Any, params: SamplingParams) -> GenRequest:
+    if isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], (str, list)):
+        prompt = prompt[0]  # a batch of one
+    if isinstance(prompt, str):
+        return GenRequest(params, prompt=prompt)
+    if isinstance(prompt, list) and prompt and all(type(t) is int for t in prompt):
+        return GenRequest(params, prompt_tokens=prompt)
+    raise ValueError("prompt must be one string or one list of token ids")
+
+
+def _check_finish(handle: GenHandle) -> None:
+    if handle.finish() in (FinishReason.ERROR, FinishReason.CANCELLED):
+        raise ServerError(handle.error() or "the generation did not complete")
 
 
 def _trim_stop(text: str, stops: tuple[str, ...]) -> tuple[str, bool]:
@@ -120,31 +184,24 @@ def add_openai_routes(
             await auth(request)
         try:
             body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("the request body must be a JSON object")
             params = parse_params(body, default_max_tokens)
-        except (ValueError, json.JSONDecodeError, TypeError) as e:
-            raise web.HTTPBadRequest(
-                text=json.dumps({"error": {"message": str(e), "type": "invalid_request_error"}}),
-                content_type="application/json",
-            ) from e
-        if chat:
-            msgs = body.get("messages")
-            if not isinstance(msgs, list) or not msgs:
-                raise web.HTTPBadRequest(
-                    text='{"error":{"message":"messages must be a non-empty list"}}',
-                    content_type="application/json",
-                )
-            req = GenRequest(params, messages=msgs, json_keys=_json_keys(body))
-        else:
-            prompt = body.get("prompt")
-            if isinstance(prompt, list):
-                prompt = prompt[0] if prompt else ""
-            if not isinstance(prompt, str):
-                raise web.HTTPBadRequest(
-                    text='{"error":{"message":"prompt must be a string"}}',
-                    content_type="application/json",
-                )
-            req = GenRequest(params, prompt=prompt)
-        handle = await generate(req)
+            if chat:
+                msgs = normalize_messages(body.get("messages"))
+                req = GenRequest(params, messages=msgs, json_keys=_json_keys(body))
+            else:
+                req = _completion_request(body.get("prompt"), params)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise _error(400, str(e)) from e
+        # wait for the first tokens before answering, so that a request the engine refuses
+        # gets a proper HTTP status even when streaming
+        try:
+            handle = await generate(req)
+            first = await anext(handle.stream, None)
+            _check_finish(handle)
+        except (ServerError, OSError, asyncio.TimeoutError) as e:
+            raise _as_http(e) from e
         rid = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24]
         created = int(time.time())
         dec = IncrementalDecoder(tokenizer)
@@ -174,55 +231,88 @@ def add_openai_routes(
             }
 
         text_so_far = ""
-        sent_len = 0
         n_tokens = 0
         stopped_by_string = False
-        if body.get("stream"):
-            resp = web.StreamResponse(
-                headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
-            )
-            await resp.prepare(request)
-            if chat:
-                await resp.write(f"data: {json.dumps(chunk(None, None, first=True))}\n\n".encode())
-            async for toks in handle.stream:
+
+        async def texts() -> AsyncIterator[str]:
+            """All text so far, after every step; stops at a stop string or a gone client."""
+            nonlocal text_so_far, n_tokens, stopped_by_string
+            toks = first
+            while toks is not None:
                 n_tokens += len(toks)
                 text_so_far += dec.push(toks)
-                visible, hit = _trim_stop(text_so_far, params.stop)
-                # hold back text that could be the start of a stop string
-                hold = max((len(s) - 1 for s in params.stop), default=0)
-                limit = len(visible) if hit else max(len(visible) - hold, sent_len)
-                if limit > sent_len:
-                    await resp.write(
-                        f"data: {json.dumps(chunk(visible[sent_len:limit], None))}\n\n".encode()
-                    )
-                    sent_len = limit
-                if hit:
+                if params.stop and _trim_stop(text_so_far, params.stop)[1]:
                     stopped_by_string = True
-                    break
-            visible, _ = _trim_stop(text_so_far, params.stop)
-            if len(visible) > sent_len:
-                await resp.write(
-                    f"data: {json.dumps(chunk(visible[sent_len:], None))}\n\n".encode()
-                )
-            finish = "stop" if stopped_by_string else _finish_name(handle.finish())
-            final = chunk(None, finish)
-            final["usage"] = {
-                "prompt_tokens": handle.prompt_len(),
+                    yield text_so_far
+                    return
+                yield text_so_far
+                if request.transport is None or request.transport.is_closing():
+                    return  # nobody is listening: stop using the GPU
+                toks = await anext(handle.stream, None)
+            _check_finish(handle)
+            text_so_far += dec.flush()
+            yield text_so_far
+
+        def usage() -> dict[str, int]:
+            p = handle.prompt_len()
+            return {
+                "prompt_tokens": p,
                 "completion_tokens": n_tokens,
-                "total_tokens": handle.prompt_len() + n_tokens,
+                "total_tokens": p + n_tokens,
             }
-            await resp.write(f"data: {json.dumps(final)}\n\n".encode())
-            await resp.write(b"data: [DONE]\n\n")
-            await resp.write_eof()
-            return resp
-        async for toks in handle.stream:
-            n_tokens += len(toks)
-            text_so_far += dec.push(toks)
-            if params.stop and _trim_stop(text_so_far, params.stop)[1]:
-                stopped_by_string = True
-                break
+
+        def finish_name() -> str:
+            return "stop" if stopped_by_string else _finish_name(handle.finish())
+
+        # hold back text that could be the start of a stop string
+        hold = max((len(x) - 1 for x in params.stop), default=0)
+        try:
+            if body.get("stream"):
+                resp = web.StreamResponse(
+                    headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
+                )
+                await resp.prepare(request)
+
+                async def send(obj: dict[str, Any]) -> None:
+                    await resp.write(f"data: {json.dumps(obj)}\n\n".encode())
+
+                sent = 0
+                try:
+                    if chat:
+                        await send(chunk(None, None, first=True))
+                    async for text in texts():
+                        visible, hit = _trim_stop(text, params.stop)
+                        limit = len(visible) if hit else max(len(visible) - hold, sent)
+                        if limit > sent:
+                            await send(chunk(visible[sent:limit], None))
+                            sent = limit
+                    visible, _ = _trim_stop(text_so_far, params.stop)
+                    if len(visible) > sent:
+                        await send(chunk(visible[sent:], None))
+                    final = chunk(None, finish_name())
+                    final["usage"] = usage()
+                    await send(final)
+                    if (body.get("stream_options") or {}).get("include_usage"):
+                        await send({**chunk(None, None), "choices": [], "usage": usage()})
+                    await resp.write(b"data: [DONE]\n\n")
+                    await resp.write_eof()
+                except (ServerError, asyncio.TimeoutError) as e:
+                    # the status line is gone; OpenAI clients raise on an error event
+                    await send(error_body(f"generation failed: {e}", "server_error"))
+                    await resp.write_eof()
+                except ConnectionError:
+                    pass  # the caller hung up
+                return resp
+            try:
+                async for _ in texts():
+                    pass
+            except (ServerError, asyncio.TimeoutError) as e:
+                raise _as_http(e) from e
+        finally:
+            await handle.stream.aclose()  # type: ignore[attr-defined]
         visible, _ = _trim_stop(text_so_far, params.stop)
-        finish = "stop" if stopped_by_string else _finish_name(handle.finish())
+        finish = finish_name()
+        choice: dict[str, Any]
         if chat:
             choice = {
                 "index": 0,
@@ -238,11 +328,7 @@ def add_openai_routes(
                 "created": created,
                 "model": model_name,
                 "choices": [choice],
-                "usage": {
-                    "prompt_tokens": handle.prompt_len(),
-                    "completion_tokens": n_tokens,
-                    "total_tokens": handle.prompt_len() + n_tokens,
-                },
+                "usage": usage(),
             }
         )
 
@@ -262,4 +348,6 @@ def generation_handle(gen: Any) -> GenHandle:
         finally:
             await agen.aclose()
 
-    return GenHandle(stream(), lambda: len(gen.prompt_tokens), lambda: gen.finish_reason)
+    return GenHandle(
+        stream(), lambda: len(gen.prompt_tokens), lambda: gen.finish_reason, lambda: gen.error
+    )

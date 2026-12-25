@@ -104,3 +104,20 @@ def test_speculative_greedy_is_identical_to_plain_greedy() -> None:
         assert got[:40] == want, prompt
         assert accepted > 0  # the imperfect copy does get drafts accepted
         assert rounds < 40
+
+
+def test_models_that_ignore_the_tree_mask_are_refused(monkeypatch) -> None:
+    real = HFBackend._forward
+
+    def ignores_mask(self, ids, cache, mask=None, pos=None, last_only=False):
+        return real(self, ids, cache, None, pos, last_only)
+
+    monkeypatch.setattr(HFBackend, "_forward", ignores_mask)
+    with pytest.raises(RuntimeError, match="cannot be served"):
+        HFBackend(tiny_qwen(0), device="cpu")
+
+
+def test_end_tokens_come_from_the_generation_config_too() -> None:
+    m = tiny_qwen(0)
+    m.generation_config.eos_token_id = [7, 9]
+    assert {7, 9} <= set(HFBackend(m, device="cpu").eos_token_ids)

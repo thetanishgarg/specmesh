@@ -15,19 +15,23 @@ Conventions
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
 
 U16_MAX = 65535
+MAX_STOP = 16
+MAX_STOP_CHARS = 256
+MIN_TEMPERATURE = 1e-5  # below this, sampling is greedy decoding
 
 
 @dataclass(frozen=True)
 class SamplingParams:
     """Decoding parameters shared by target and draft.
 
-    ``temperature == 0`` means greedy decoding. ``seed`` makes server-side randomness
-    reproducible for a request.
+    ``temperature == 0`` means greedy decoding. With a ``seed`` the server draws every token
+    itself (coupled verification), so the same request gives the same text whatever was drafted.
     """
 
     temperature: float = 0.0
@@ -40,17 +44,37 @@ class SamplingParams:
 
     @property
     def greedy(self) -> bool:
-        return self.temperature <= 0.0
+        return self.temperature < MIN_TEMPERATURE
 
     def validate(self) -> None:
-        if self.temperature < 0:
-            raise ValueError("temperature must be >= 0")
+        if not (math.isfinite(self.temperature) and self.temperature >= 0):
+            raise ValueError("temperature must be a finite number >= 0")
         if self.top_k < 0:
             raise ValueError("top_k must be >= 0")
         if not (0.0 < self.top_p <= 1.0):
             raise ValueError("top_p must be in (0, 1]")
         if self.max_tokens < 1:
             raise ValueError("max_tokens must be >= 1")
+        if self.seed is not None and (
+            isinstance(self.seed, bool) or not isinstance(self.seed, int)
+        ):
+            raise ValueError("seed must be an integer")
+        if len(self.stop) > MAX_STOP or any(
+            not isinstance(s, str) or not s or len(s) > MAX_STOP_CHARS for s in self.stop
+        ):
+            raise ValueError(
+                f"stop must be at most {MAX_STOP} non-empty strings "
+                f"of up to {MAX_STOP_CHARS} characters"
+            )
+
+    def rng(self, skip: int = 0) -> np.random.Generator:
+        """The server's generator; ``skip`` draws were already used (a resumed request)."""
+        if self.seed is None:
+            return np.random.default_rng()
+        g = np.random.default_rng(self.seed & 0xFFFFFFFFFFFFFFFF)
+        if skip:
+            g.random(skip)
+        return g
 
     def to_json(self) -> dict:
         return {
@@ -66,13 +90,13 @@ class SamplingParams:
     @classmethod
     def from_json(cls, d: dict) -> SamplingParams:
         sp = cls(
-            temperature=float(d.get("temperature", 0.0)),
+            temperature=float(d.get("temperature") or 0.0),
             top_k=int(d.get("top_k", 0) or 0),
             top_p=float(d.get("top_p", 1.0) if d.get("top_p") is not None else 1.0),
             seed=d.get("seed"),
             max_tokens=int(d.get("max_tokens", 256)),
             stop_token_ids=tuple(int(t) for t in d.get("stop_token_ids", ()) or ()),
-            stop=tuple(d.get("stop", ()) or ()),
+            stop=(d["stop"],) if isinstance(d.get("stop"), str) else tuple(d.get("stop") or ()),
         )
         sp.validate()
         return sp

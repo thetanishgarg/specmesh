@@ -14,8 +14,8 @@ has not arrived yet costs nothing, because the speculator falls back to a cheap 
 is simply rejected.
 
 Status: the board and the server-side engine are tested on CPU with a fake vLLM; the
-speculator class targets vLLM's V2 model runner ``BaseSpeculator`` interface (Dec 2026) and
-needs a GPU run to validate.
+speculator class is written against vLLM 0.36.0's V2 model runner ``BaseSpeculator`` interface
+and needs a GPU run to validate.
 """
 
 from __future__ import annotations
