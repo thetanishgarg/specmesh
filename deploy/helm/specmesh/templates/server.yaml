@@ -6,7 +6,10 @@ metadata:
     app.kubernetes.io/component: server
 spec:
   serviceName: {{ include "specmesh.name" . }}-server
+  podManagementPolicy: Parallel
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.server.replicas }}
+  {{- end }}
   selector:
     matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: server }
   template:
@@ -20,10 +23,12 @@ spec:
           command: ["specmesh", "serve"]
           args:
             - --backend={{ .Values.server.backend }}
-            {{- if ne .Values.server.backend "toy" }}
+            {{- if has .Values.server.backend (list "vllm" "hf") }}
             - --model={{ .Values.server.model }}
             {{- end }}
+            {{- if eq .Values.server.backend "vllm" }}
             - --spec-tokens={{ .Values.server.specTokens }}
+            {{- end }}
             - --host=0.0.0.0
             - --port={{ .Values.server.port }}
             {{- if .Values.server.auth.enabled }}
@@ -31,39 +36,41 @@ spec:
             - --keys-db=/keys/specmesh.db
             {{- end }}
             {{- range .Values.server.extraArgs }}
-            - {{ . }}
+            - {{ . | quote }}
             {{- end }}
           ports:
             - { name: smp, containerPort: {{ .Values.server.port }} }
           readinessProbe:
             httpGet: { path: /healthz, port: smp }
             periodSeconds: 5
+          startupProbe: # downloading and loading a large model takes a while
+            httpGet: { path: /healthz, port: smp }
+            periodSeconds: 10
+            failureThreshold: 180
           livenessProbe:
             httpGet: { path: /healthz, port: smp }
-            initialDelaySeconds: 300
             periodSeconds: 15
           {{- if .Values.server.hfTokenSecret }}
           env:
             - name: HF_TOKEN
               valueFrom: { secretKeyRef: { name: {{ .Values.server.hfTokenSecret }}, key: HF_TOKEN } }
           {{- end }}
-          resources:
-            {{- toYaml .Values.server.resources | nindent 12 }}
-            {{- if gt (int .Values.server.gpus) 0 }}
-            limits:
-              nvidia.com/gpu: {{ .Values.server.gpus }}
-            {{- end }}
+          {{- $res := deepCopy .Values.server.resources }}
+          {{- if gt (int .Values.server.gpus) 0 }}
+          {{- $res = mergeOverwrite $res (dict "limits" (dict "nvidia.com/gpu" (int .Values.server.gpus))) }}
+          {{- end }}
+          resources: {{- toYaml $res | nindent 12 }}
           volumeMounts:
             - { name: shm, mountPath: /dev/shm }
             {{- if .Values.server.auth.enabled }}
-            - { name: keys, mountPath: /keys }
+            - { name: keys, mountPath: /keys, readOnly: true }
             {{- end }}
       volumes:
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 8Gi }
         {{- if .Values.server.auth.enabled }}
         - name: keys
-          secret: { secretName: {{ .Values.server.auth.keysSecret }} }
+          secret: { secretName: {{ required "server.auth.enabled needs server.auth.keysSecret" .Values.server.auth.keysSecret }} }
         {{- end }}
       {{- with .Values.server.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}

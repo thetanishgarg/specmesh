@@ -1,20 +1,28 @@
 #!/bin/bash
-set -euxo pipefail
+set -euo pipefail # no -x: it would write the token to the log
 apt-get update -y
-apt-get install -y git docker-compose-plugin jq
-git clone ${repo} /opt/specmesh
+apt-get install -y git jq
+docker compose version || apt-get install -y docker-compose-plugin || apt-get install -y docker-compose-v2
+git clone --depth 1 --branch '${ref}' '${repo}' /opt/specmesh
 cd /opt/specmesh
 export SPECMESH_MODEL='${model}'
 export HF_TOKEN='${hf_token}'
+export SPECMESH_BIND=0.0.0.0 # the security group limits who can connect
+%{ if auth ~}
+export SPECMESH_EXTRA_ARGS=--auth
+%{ endif ~}
 docker compose -f deploy/docker/compose.yml -f deploy/docker/compose.gpu.yml up -d --build
 
 %{ if idle_minutes > 0 ~}
-# stop the VM after ${idle_minutes} idle minutes (no active sessions) to cap spend
+# stop the VM after ${idle_minutes} idle minutes (no request started or running) to cap spend
 cat > /usr/local/bin/specmesh-idle-check <<'SCRIPT'
 #!/bin/bash
 STATE=/var/run/specmesh-idle
-active=$(curl -sf http://127.0.0.1:8642/api/stats | jq '.active_sessions' || echo 1)
-if [ "$active" = "0" ]; then
+# requests are short: looking only at what runs this second would miss a busy server
+now=$(curl -sf http://127.0.0.1:8642/api/stats | jq -r '"\(.active_sessions) \(.sessions_opened)"')
+last=$(cat $STATE.last 2>/dev/null)
+echo "$now" > $STATE.last
+if [ "$${now%% *}" = "0" ] && [ "$now" = "$last" ]; then
   n=$(( $(cat $STATE 2>/dev/null || echo 0) + 1 )); echo $n > $STATE
   if [ "$n" -ge ${idle_minutes} ]; then shutdown -h now; fi
 else
