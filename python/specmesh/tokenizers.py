@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 _SYLLABLES = [
     "ka",
@@ -150,7 +150,7 @@ class HFTokenizer:
             out = self.tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=True)
             if isinstance(out, dict):
                 out = out["input_ids"]
-            return list(out)
+            return list(cast("list[int]", out))
         text = "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
         return self.tok.encode(text)
 

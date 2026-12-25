@@ -60,7 +60,8 @@ def fedavg(
     w = w / w.sum()
     clipped = [clip(d, clip_norm) for d in deltas]
     out = {
-        k: sum(wi * c[k] for wi, c in zip(w, clipped, strict=True)).astype(np.float32) for k in keys
+        k: np.asarray(sum(wi * c[k] for wi, c in zip(w, clipped, strict=True)), dtype=np.float32)
+        for k in keys
     }
     if noise_multiplier > 0:
         rng = rng or np.random.default_rng()
