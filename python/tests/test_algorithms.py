@@ -80,9 +80,18 @@ def test_greedy_builder_accepts_multiple_tokens_per_round() -> None:
 
 
 def test_sampled_builder_produces_valid_trees_and_gains() -> None:
-    tpr, size = _run(
-        TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0)), SAMPLED, lam=20.0
-    )
+    # A single 60-round run varies a lot with the builder's random draws (tokens per round
+    # from about 1.2 to 2.7 across seeds), so average over fixed seeds to keep this stable.
+    runs = [
+        _run(
+            TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0), seed=seed),
+            SAMPLED,
+            lam=20.0,
+        )
+        for seed in range(5)
+    ]
+    tpr = float(np.mean([r[0] for r in runs]))
+    size = float(np.mean([r[1] for r in runs]))
     assert size > 2
     assert tpr > 1.3
 

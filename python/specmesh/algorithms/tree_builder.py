@@ -112,8 +112,11 @@ class TreeBuilder:
         self,
         calibrator: OnlineLogisticCalibrator | None = None,
         limits: BuildLimits | None = None,
+        seed: int | None = None,
     ) -> None:
         self.calib = calibrator or OnlineLogisticCalibrator()
+        # draws for sampled trees; pass a seed for reproducible trees (tests, benchmarks)
+        self._rng = np.random.default_rng(seed)
         self.calibrators: dict[int, OnlineLogisticCalibrator] = {}
         self.limits = limits or BuildLimits()
         self._counter = itertools.count()
@@ -209,7 +212,7 @@ class TreeBuilder:
     def _build_sampled(self, ctx, drafter, params, lam, belief, cost, lim, t0) -> BuiltTree:
         out = BuiltTree(DraftTree())
         tree = out.tree
-        rng = np.random.default_rng()
+        rng = self._rng
         m = max(1, lim.draws)
         # heap of nodes to expand: (-path_value, counter, node)
         heap: list = [(-1.0, next(self._counter), -1)]
