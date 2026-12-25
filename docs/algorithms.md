@@ -13,6 +13,9 @@ what is output, and it is lossless.
   uniformly random order of the multiset (exchangeability restores the i.i.d. order). After a
   rejection the target becomes the residual `max(0, r − q)/(1 − Σ min(r, q))`. A chi-square
   test over 60,000 trials per configuration checks the joint law of the first two tokens.
+- **Coupled:** for seeded requests and with `--strict-sampling`, the server samples each token
+  from the target with one random number and follows the tree while the draws agree with it.
+  It needs no assumption about `q` (see `architecture.md`).
 - **Truncation:** a server may drop whole sibling groups (charged by draws) but never part
   of one — dropping selected draws would bias verification.
 

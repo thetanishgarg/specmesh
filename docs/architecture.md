@@ -46,12 +46,40 @@
 
 ## Why correctness never depends on the client
 
-Verification accepts a drafted token only when the target model would have produced it
-(greedy), or with exactly the target's probability (sampled). A buggy or malicious client
-can waste its own rounds, never change the output — so drafting can run on untrusted
-devices, including strangers' browsers. The tests check this directly: greedy output is
+With greedy decoding, a drafted token is accepted only when it is the target's own next
+token, so nothing a client sends can change the output.
+
+With sampling there are two verifiers:
+
+- **Rejection sampling** (default) accepts the most drafts. Its output has exactly the
+  target's distribution provided the client reports the distribution `q` it really drew its
+  drafts from. A client that lies about `q` can skew its own output, within the tokens the
+  target allows; it cannot affect anyone else's.
+- **Coupled sampling** (`--strict-sampling`, and always when a request has a `seed`) draws
+  every token from the target on the server and only follows the tree while it happens to
+  contain the drawn token. It trusts nothing, so it is exact for any client, and a seeded
+  request gives the same text with or without drafting. It accepts somewhat fewer drafts.
+
+The tests check this directly: greedy output is
 compared token for token with plain greedy decoding, and sampled output distributions are
 compared with plain sampling by a chi-square test.
+
+## When something fails
+
+- **A bad tree or a failing model step** ends the requests that caused it with an error; other
+  sessions in the same step carry on. If the engine itself dies, `/healthz` returns 503.
+- **A lost connection:** the Python client reconnects and reopens the request with
+  `resume_from`, sending the prompt plus the tokens it already has. The server prefills them
+  again (its KV cache went with the connection) and continues; greedy and seeded output is
+  the same as without the interruption. The vLLM backend also resumes, but a *seeded* sampled
+  request does not continue the same random stream there. The browser client does not resume:
+  `generate()` throws, and the page decides.
+- **A server that goes away:** the gateway tries the next one. Every client error, including a
+  half-finished answer, is reported as an error and never as a normal end.
+- **A drafter that fails** (out of memory, lost GPU) is dropped for that request, which goes on
+  without it.
+- **A client that vanishes:** its generations are freed when the socket closes, or after
+  `--session-idle-s` without a tree.
 
 ## The pending-chain trick (one forward pass per round)
 

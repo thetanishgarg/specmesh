@@ -41,6 +41,7 @@ async def post(tmp_path):
         {"logprobs": True},
         {"presence_penalty": 1.0},
         {"response_format": {"type": "json_object"}},
+        {"response_format": {"type": "json_schema", "json_schema": {"strict": True}}},
         {"temperature": float("nan")},
         {"top_p": 0},
         {"messages": []},

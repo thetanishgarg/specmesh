@@ -9,4 +9,7 @@ session's data, crash or exhaust a server or gateway, bypass API-key checks, or 
 verifier accept output the target model would not produce.
 
 Note on the trust model: drafting clients are untrusted by design. A client sending bad
-drafts only slows down its own requests; that alone is not a vulnerability.
+drafts only slows down its own requests; that alone is not a vulnerability. Neither is a
+client that misreports its draft distribution to skew its own *sampled* output: the default
+sampled verifier has to take that distribution on trust. Run the server with
+`--strict-sampling` where it matters (evaluations, watermarks, resold output).

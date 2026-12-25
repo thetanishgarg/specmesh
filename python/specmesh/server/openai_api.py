@@ -99,8 +99,10 @@ def parse_params(body: dict[str, Any], default_max: int = 256) -> SamplingParams
     for name, used in _UNSUPPORTED.items():
         if used(body.get(name)):
             raise ValueError(f"{name!r} is not supported by this server")
-    if (body.get("response_format") or {}).get("type") == "json_object":
-        raise ValueError("response_format json_object is not supported by this server")
+    fmt = body.get("response_format") or {}
+    if fmt.get("type") == "json_object" or (fmt.get("json_schema") or {}).get("strict"):
+        # a schema only guides drafting; the model's output is never constrained to it
+        raise ValueError("this server cannot enforce JSON output")
     stop = body.get("stop") or ()
     if isinstance(stop, str):
         stop = (stop,)
