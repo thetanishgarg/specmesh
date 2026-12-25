@@ -30,12 +30,13 @@ def cmd_serve(a: argparse.Namespace) -> int:
         host=a.host,
         port=a.port,
         require_auth=a.auth,
+        public_metrics=a.public_metrics,
         keys_db=a.keys_db,
         target_step_ms=a.target_step_ms,
         max_nodes_per_session=a.max_nodes,
         max_context=a.max_context,
         simulated_rtt_ms=a.simulate_rtt_ms,
-        strict_sampling=a.strict_sampling,
+        trust_client_draft_probs=a.trust_client_draft_probs,
         session_idle_s=a.session_idle_s,
     )
     from aiohttp import web
@@ -350,10 +351,15 @@ def build_parser() -> argparse.ArgumentParser:
         'e.g. \'{"tensor_parallel_size": 2, "gpu_memory_utilization": 0.9}\'',
     )
     s.add_argument(
-        "--strict-sampling",
+        "--public-metrics",
         action="store_true",
-        help="draw sampled tokens on the server only, so that not even a client lying about "
-        "its draft distribution can bias its output (accepts somewhat fewer drafts)",
+        help="with --auth: leave /metrics, /api/stats and /dashboard open (private networks only)",
+    )
+    s.add_argument(
+        "--trust-client-draft-probs",
+        action="store_true",
+        help="sampled requests: use the draft distributions clients report (accepts more "
+        "drafts). Only when every client is trusted; a dishonest one could then steer output",
     )
     s.add_argument(
         "--session-idle-s",

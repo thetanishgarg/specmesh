@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Sampled verification trusted the draft distribution each client reported, so a client could
+  make the server emit tokens the model rates as unlikely. Sampled requests now use coupled
+  sampling by default.
 - One malformed draft tree or one failing request no longer stalls every session in the same
   verification step.
 - A dropped connection no longer ends an answer early with `finish_reason: "stop"`. The Python
@@ -27,11 +30,16 @@
 
 ### Added
 
-- `--strict-sampling`: sampled output that is exact even if a client lies about its drafts.
-  Seeded requests always use it, so a seed gives the same text with and without drafting.
+- Coupled sampling, now the default for sampled requests: the server draws every token itself,
+  so the output is exact even if a client lies about its drafts. Seeded requests always use
+  it, so a seed gives the same text with and without drafting.
+- `--trust-client-draft-probs`: rejection sampling with the client's draft distribution, for
+  higher acceptance with trusted devices only.
 - SMP/1: `resume_from` in OPEN_GEN, `features` in WELCOME, error codes `overloaded` and
   `unavailable`. Older peers keep working.
 - `--engine-args`, `--session-idle-s`, `SPECMESH_API_KEY`; `/metrics` on the gateway.
+- With `--auth`, `/metrics`, `/api/stats` and `/dashboard` need a key; `--public-metrics` keeps
+  them open for private-network scrapers.
 - The Transformers backend checks at start that tree scoring matches plain decoding, and
   refuses models where it does not.
 

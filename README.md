@@ -63,10 +63,11 @@ around them:
 - **Many users share one GPU.** Every extra guess slows the step for everyone, so the server
   publishes a price per guess that rises with load, and devices shrink their trees when it
   is busy.
-- **Devices are untrusted.** Every token is checked by the server, so a slow or wrong device
-  only wastes its own time, and no device can affect another user. (With sampling, a
-  device that lies about its drafts can skew *its own* output; `--strict-sampling` removes
-  even that. See [the security model](docs/deployment.md#security-model).)
+- **Devices are untrusted.** Every token is checked by the server, so a slow, wrong or
+  malicious device only wastes its own time. With sampling, the server draws each token
+  itself and never relies on what a device reports about its drafts, so no device can steer
+  the output. (`--trust-client-draft-probs` accepts more drafts for fleets of devices you
+  control; see [the security model](docs/deployment.md#security-model).)
 
 ## Proof
 

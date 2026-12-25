@@ -34,6 +34,10 @@ spec:
             {{- if .Values.server.auth.enabled }}
             - --auth
             - --keys-db=/keys/specmesh.db
+            {{- if or .Values.serviceMonitor.enabled .Values.autoscaling.enabled }}
+            # Prometheus scrapes /metrics without a key; the server Service is cluster-internal
+            - --public-metrics
+            {{- end }}
             {{- end }}
             {{- range .Values.server.extraArgs }}
             - {{ . | quote }}

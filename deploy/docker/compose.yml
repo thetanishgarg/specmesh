@@ -8,7 +8,8 @@
 # others, add --auth to SPECMESH_SERVER_ARGS (or SPECMESH_EXTRA_ARGS with compose.gpu.yml),
 # create keys with `docker compose -f deploy/docker/compose.yml exec server specmesh keys
 # create NAME`, and set SPECMESH_BIND=0.0.0.0. Without --auth anyone who can reach the gateway
-# can use the model.
+# can use the model. With --auth, /metrics needs a key; add --public-metrics as well so the
+# Prometheus here can still scrape it.
 name: specmesh
 services:
   server:

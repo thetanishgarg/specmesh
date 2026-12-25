@@ -51,14 +51,15 @@ token, so nothing a client sends can change the output.
 
 With sampling there are two verifiers:
 
-- **Rejection sampling** (default) accepts the most drafts. Its output has exactly the
-  target's distribution provided the client reports the distribution `q` it really drew its
-  drafts from. A client that lies about `q` can skew its own output, within the tokens the
-  target allows; it cannot affect anyone else's.
-- **Coupled sampling** (`--strict-sampling`, and always when a request has a `seed`) draws
-  every token from the target on the server and only follows the tree while it happens to
-  contain the drawn token. It trusts nothing, so it is exact for any client, and a seeded
-  request gives the same text with or without drafting. It accepts somewhat fewer drafts.
+- **Coupled sampling** (the default, and always when a request has a `seed`) draws every
+  token from the target on the server and only follows the tree while it happens to contain
+  the drawn token. It trusts nothing, so it is exact for any client, and a seeded request
+  gives the same text with or without drafting.
+- **Rejection sampling** (`--trust-client-draft-probs`) accepts more drafts. Its output has
+  exactly the target's distribution provided the client reports the distribution `q` it
+  really drew its drafts from. A client that lies about `q` can steer its own output towards
+  tokens the target rates as unlikely, such as past a refusal, so this mode is for devices
+  you control.
 
 The tests check this directly: greedy output is
 compared token for token with plain greedy decoding, and sampled output distributions are

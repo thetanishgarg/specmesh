@@ -9,7 +9,8 @@ export SPECMESH_MODEL='${model}'
 export HF_TOKEN='${hf_token}'
 export SPECMESH_BIND=0.0.0.0 # the security group limits who can connect
 %{ if auth ~}
-export SPECMESH_EXTRA_ARGS=--auth
+# metrics stay readable for Prometheus and the idle check; port 8642 is limited to allowed_cidr
+export SPECMESH_EXTRA_ARGS="--auth --public-metrics"
 %{ endif ~}
 docker compose -f deploy/docker/compose.yml -f deploy/docker/compose.gpu.yml up -d --build
 

@@ -90,13 +90,17 @@ The gateway has its own `/metrics` on its health port (sessions, rejections, fai
 
 ## Security model
 
-- **Output integrity:** greedy output cannot be influenced by a client. Sampled output has the
-  model's distribution if the client reports its draft distribution honestly; a dishonest
-  client can skew only its own output. `--strict-sampling` (or a `seed`) removes that
-  assumption. See [architecture](architecture.md#why-correctness-never-depends-on-the-client).
-- **Open endpoints:** `/healthz`, `/metrics`, `/api/stats` and `/dashboard` need no key even with
-  `--auth`. They show load and model name, no user text. Keep the port on a private network and
-  publish only the gateway if that matters to you.
+- **Output integrity:** no client can influence the output. Greedy output equals plain
+  greedy decoding, and sampled output is drawn by the server itself (coupled sampling).
+  `--trust-client-draft-probs` raises sampled acceptance by using the draft distribution a
+  client reports; with it, a dishonest client can steer its own sampled output, so enable it
+  only when every drafting device is yours. Seeded requests are always coupled. See [architecture](architecture.md#why-correctness-never-depends-on-the-client).
+- **Operator endpoints:** with `--auth`, `/metrics`, `/api/stats` and `/dashboard` need a valid
+  key (`Authorization: Bearer KEY`, or `?api_key=KEY`, e.g. `/dashboard?api_key=KEY`).
+  `--public-metrics` leaves them open for a Prometheus or idle check on a private network; the
+  Helm chart adds it when its ServiceMonitor or autoscaling is on, and the Terraform VM adds it
+  because its server port is limited to `allowed_cidr`. `/healthz` is always open. These pages
+  show load and model name, no user text.
 - **TLS:** the server speaks plain HTTP and WebSocket. The gateway encrypts QUIC; put a
   TLS proxy in front of every WebSocket or HTTP port that crosses a public network.
 - **Abuse**: per-key rate limits (token bucket), per-session queue limits, server node budgets,

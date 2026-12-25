@@ -276,16 +276,46 @@ def test_coupled_verification_is_exact_even_if_the_client_lies() -> None:
     assert freq(verify_sampled)[2] > 0.5
 
 
-async def test_strict_sampling_uses_the_coupled_verifier(tmp_path, monkeypatch) -> None:
+async def test_sampling_uses_the_coupled_verifier_by_default(tmp_path, monkeypatch) -> None:
     import specmesh.server.engine as engine_mod
 
     monkeypatch.setattr(engine_mod, "verify_sampled", lambda *a: pytest.fail("trusted q"))
-    server = await start(tmp_path, strict_sampling=True)
+    server = await start(tmp_path)
     try:
         conn = await connect(server)
         p = SamplingParams(temperature=1.0, max_tokens=20)
         gen = Generation(conn, session(), p, prompt_tokens=[5])
         assert await gen.run() and gen.finish_reason != FinishReason.ERROR
+        await conn.close()
+    finally:
+        await server.close()
+
+
+async def test_trusted_clients_get_rejection_sampling_unless_seeded(tmp_path, monkeypatch) -> None:
+    import specmesh.server.engine as engine_mod
+
+    used: list[str] = []
+    real_sampled, real_coupled = engine_mod.verify_sampled, engine_mod.verify_coupled
+
+    def sampled(*a):
+        used.append("sampled")
+        return real_sampled(*a)
+
+    def coupled(*a):
+        used.append("coupled")
+        return real_coupled(*a)
+
+    monkeypatch.setattr(engine_mod, "verify_sampled", sampled)
+    monkeypatch.setattr(engine_mod, "verify_coupled", coupled)
+    server = await start(tmp_path, trust_client_draft_probs=True)
+    try:
+        conn = await connect(server)
+        for seed, want in ((None, "sampled"), (7, "coupled")):
+            used.clear()
+            p = SamplingParams(temperature=1.0, max_tokens=20, seed=seed)
+            gen = Generation(conn, session(), p, prompt_tokens=[5])
+            assert await gen.run() and gen.finish_reason != FinishReason.ERROR
+            assert used and set(used) == {want}
         await conn.close()
     finally:
         await server.close()

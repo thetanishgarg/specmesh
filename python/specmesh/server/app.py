@@ -10,6 +10,10 @@ Routes
 ``GET  /api/stats``            JSON snapshot for the dashboard
 ``GET  /dashboard``            live operator dashboard
 ``GET  /healthz``              liveness (503 when the engine has stopped)
+
+With ``--auth``, ``/metrics``, ``/api/stats`` and ``/dashboard`` need a valid API key too
+(``Authorization: Bearer`` or ``?api_key=``), unless the server runs with ``--public-metrics``
+for a Prometheus or idle check on a private network. ``/healthz`` is always open.
 """
 
 from __future__ import annotations
@@ -73,8 +77,11 @@ class ServerConfig:
     max_context: int = 32768
     default_max_tokens: int = 256
     session_idle_s: float = 600.0
-    # verify sampled requests without trusting the draft distributions clients report
-    strict_sampling: bool = False
+    # Use the draft distributions clients report (rejection sampling, more accepted drafts).
+    # Only for fleets of trusted devices: a dishonest client could then steer sampled output.
+    trust_client_draft_probs: bool = False
+    # with require_auth: leave /metrics, /api/stats and /dashboard open (private networks)
+    public_metrics: bool = False
     cors: bool = True
     hello_timeout: float = 10.0
     federated_min_clients: int = 3
@@ -112,7 +119,7 @@ def create_app(
             max_inflight=cfg.max_inflight,
             max_context=cfg.max_context,
             session_idle_s=cfg.session_idle_s,
-            strict_sampling=cfg.strict_sampling,
+            trust_client_draft_probs=cfg.trust_client_draft_probs,
         )
     backend = engine.backend
     metrics = engine.metrics
@@ -161,6 +168,16 @@ def create_app(
             )
         metrics.http_requests += 1
         return info
+
+    def ops_auth(request: web.Request) -> None:
+        """Operator pages: a valid key when auth is on; no rate limit, so scrapers keep working."""
+        if keys is None or cfg.public_metrics:
+            return
+        if check_key(key_from_request(request)) is None:
+            raise web.HTTPUnauthorized(
+                text=json.dumps(error_body("invalid API key", "authentication_error")),
+                content_type="application/json",
+            )
 
     # ------------------------------------------------------------------ OpenAI (loopback)
     async def generate(req: GenRequest) -> GenHandle:
@@ -420,11 +437,13 @@ def create_app(
         }
 
     async def metrics_h(request: web.Request) -> web.Response:
+        ops_auth(request)
         return web.Response(
             text=metrics.prometheus(len(engine.sessions), extra()), content_type="text/plain"
         )
 
     async def stats_h(request: web.Request) -> web.Response:
+        ops_auth(request)
         return web.json_response(metrics.snapshot(len(engine.sessions), extra()))
 
     async def health(request: web.Request) -> web.Response:
@@ -434,6 +453,7 @@ def create_app(
         )
 
     async def dashboard(request: web.Request) -> web.Response:
+        ops_auth(request)
         html = resources.files("specmesh.server").joinpath("static/dashboard.html").read_text()
         return web.Response(text=html, content_type="text/html")
 

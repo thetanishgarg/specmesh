@@ -121,7 +121,7 @@ class Engine:
         max_sessions: int = 4096,
         max_sessions_per_conn: int = 256,
         session_idle_s: float = 600.0,
-        strict_sampling: bool = False,
+        trust_client_draft_probs: bool = False,
     ) -> None:
         self.backend = backend
         self.tokenizer = tokenizer
@@ -133,7 +133,9 @@ class Engine:
         self.max_sessions = max_sessions
         self.max_sessions_per_conn = max_sessions_per_conn
         self.session_idle_s = session_idle_s
-        self.strict_sampling = strict_sampling
+        # Sampled requests are verified by coupled sampling (exact whatever a client sends)
+        # unless the operator trusts every client's reported draft distributions.
+        self.trust_client_draft_probs = trust_client_draft_probs
         self._opening: set[tuple[str, int]] = set()
         self._reaper: asyncio.Task | None = None
         self.sessions: dict[tuple[str, int], GenSession] = {}
@@ -450,7 +452,7 @@ class Engine:
                     cache[i] = process_logits(sc.node_logits[i], p)
                 return cache[i]
 
-            coupled = self.strict_sampling or p.seed is not None
+            coupled = not self.trust_client_draft_probs or p.seed is not None
             res = (verify_coupled if coupled else verify_sampled)(tree, root_p, node_p, s.rng)
             final_dist = root_p if res.final_from < 0 else node_p(res.final_from)
         kept: list[int] = []
