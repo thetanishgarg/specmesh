@@ -17,6 +17,16 @@ sampling) over the tree. At a node with target distribution ``p`` and child draw
 Each step is ordinary speculative sampling with target ``r`` and proposal ``q`` (Leviathan
 et al., 2023, Lemma 1), so the emitted token is distributed exactly as ``p``. Shuffling the
 collapsed multiset restores the exchangeable order of the original i.i.d. draws.
+
+The rule above is exact only if each draw really came from the ``q`` the client sent. The
+server cannot check that, and a client that lies about ``q`` can steer the output: claiming
+``q(x) = 1/65536`` for a rare token ``x`` makes it accepted whenever ``r(x) >= 1/65536``.
+So by default (``trust_q=False``) each drafted token is treated as a point mass: try ``x_i``
+with probability ``r(x_i)``; on rejection set ``r(x_i) = 0`` and renormalize. Because the
+server's random numbers are private, every draft is fixed before they are drawn, and each
+step is speculative sampling with a one-hot proposal, so the output is distributed exactly
+as ``p`` whatever the client sends. Acceptance is ``r(x)`` instead of ``min(1, r(x)/q(x))``,
+which is lower for honest clients; pass ``trust_q=True`` only when every client is trusted.
 """
 
 from __future__ import annotations
@@ -74,8 +84,15 @@ def verify_sampled(
     root_p: np.ndarray,
     node_p: np.ndarray,
     rng: np.random.Generator,
+    *,
+    trust_q: bool = False,
 ) -> VerifyResult:
-    """Sampled verification. ``node_p[i]`` is the processed target distribution after node i."""
+    """Sampled verification. ``node_p[i]`` is the processed target distribution after node i.
+
+    With ``trust_q=False`` (the default) the client's draft distributions are ignored and
+    each drafted token is verified as a point mass, which keeps the output exact even if the
+    client lies about ``q``. ``trust_q=True`` uses the client's ``q`` for higher acceptance.
+    """
     cmap = tree.children_map()
     cur = -1
     p = np.asarray(root_p, dtype=np.float64)
@@ -87,18 +104,31 @@ def verify_sampled(
             tok = sample_dense(p, rng)
             tokens = [tree.nodes[i].token for i in accepted] + [tok]
             return VerifyResult(accepted, tokens, cur, bonus=True, tried=tried)
-        q = tree.child_q(cur)
-        if q is None:
-            raise ValueError(f"node {cur} has children but no draft distribution")
         trials = [c for c in kids for _ in range(tree.nodes[c].multiplicity)]
         order = rng.permutation(len(trials))
         r = p.copy()
-        q_tok = np.asarray(q.tokens, dtype=np.int64)
-        q_prob = np.asarray(q.probs, dtype=np.float64)
         chosen = -1
+        q = tree.child_q(cur) if trust_q else None
+        if trust_q and q is None:
+            raise ValueError(f"node {cur} has children but no draft distribution")
+        if q is not None:
+            q_tok = np.asarray(q.tokens, dtype=np.int64)
+            q_prob = np.asarray(q.probs, dtype=np.float64)
         for k in order:
             c = trials[int(k)]
             x = tree.nodes[c].token
+            if q is None:
+                # one-hot proposal: exact for any token fixed before the server's coin flip
+                if rng.random() < r[x]:
+                    chosen = c
+                    tried.append((c, True))
+                    break
+                tried.append((c, False))
+                norm = 1.0 - float(r[x])
+                if norm > 1e-15:
+                    r[x] = 0.0
+                    r = r / norm
+                continue
             qx = q.prob(x)
             if qx <= 0.0:
                 raise ValueError(f"draft token {x} has zero draft probability")

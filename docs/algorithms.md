@@ -13,6 +13,15 @@ what is output, and it is lossless.
   uniformly random order of the multiset (exchangeability restores the i.i.d. order). After a
   rejection the target becomes the residual `max(0, r − q)/(1 − Σ min(r, q))`. A chi-square
   test over 60,000 trials per configuration checks the joint law of the first two tokens.
+- **Untrusted clients (sampled, the default):** the rule above is exact only if every draw
+  really came from the `q` the client sent, which the server cannot check. A client that
+  claims `q(x) = 1/65536` for a rare token would get it accepted almost every time. So by
+  default the server ignores client `q` and verifies each drafted token as a point mass:
+  accept `x` with probability `r(x)`, otherwise set `r(x) = 0` and renormalize. Drafts are
+  fixed before the server draws its private random numbers, so this is exact whatever the
+  client sends (`tests/test_untrusted_drafts.py`). Acceptance is `r(x)` rather than
+  `min(1, r(x)/q(x))`; `specmesh serve --trust-client-draft-probs` restores the higher rate
+  for deployments where every client is trusted. Greedy verification never used `q`.
 - **Truncation:** a server may drop whole sibling groups (charged by draws) but never part
   of one — dropping selected draws would bias verification.
 

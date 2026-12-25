@@ -34,6 +34,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
         max_nodes_per_session=a.max_nodes,
         max_context=a.max_context,
         simulated_rtt_ms=a.simulate_rtt_ms,
+        trust_client_draft_probs=a.trust_client_draft_probs,
     )
     from aiohttp import web
 
@@ -323,6 +324,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.0,
         help="demo: delay every server frame, to show a slow network on localhost",
+    )
+    s.add_argument(
+        "--trust-client-draft-probs",
+        action="store_true",
+        help="sampled mode: use clients' draft distributions for higher acceptance. Only when "
+        "every client is trusted; an untrusted client could then steer the output",
     )
     s.set_defaults(fn=cmd_serve)
 

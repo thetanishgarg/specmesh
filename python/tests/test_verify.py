@@ -62,15 +62,18 @@ def _node_p(m: TwoLevelModel, tree: DraftTree) -> np.ndarray:
     return out
 
 
+@pytest.mark.parametrize("trust_q", [True, False])
 @pytest.mark.parametrize("draws0,draws1,seed", [(1, 0, 1), (3, 0, 2), (2, 2, 3), (4, 3, 4)])
-def test_sampled_verification_is_exact_on_two_tokens(draws0: int, draws1: int, seed: int) -> None:
+def test_sampled_verification_is_exact_on_two_tokens(
+    draws0: int, draws1: int, seed: int, trust_q: bool
+) -> None:
     m = TwoLevelModel(seed)
     rng = np.random.default_rng(100 + seed)
     n_trials = 60_000
     counts = np.zeros((V, V))
     for _ in range(n_trials):
         tree = _build_sampled_tree(m, rng, draws0, draws1)
-        res = verify_sampled(tree, m.p0, _node_p(m, tree), rng)
+        res = verify_sampled(tree, m.p0, _node_p(m, tree), rng, trust_q=trust_q)
         toks = res.tokens
         if len(toks) == 1:  # continue with plain sampling for the second token
             toks = [toks[0], sample_dense(m.p1[toks[0]], rng)]
@@ -84,7 +87,9 @@ def test_sampled_rejects_zero_mass_draft() -> None:
     tree = DraftTree(root_q=SparseDist.from_pairs([0], [1.0]))
     tree.add(-1, 1)
     with pytest.raises(ValueError):
-        verify_sampled(tree, np.full(V, 1 / V), np.zeros((1, V)), np.random.default_rng(0))
+        verify_sampled(
+            tree, np.full(V, 1 / V), np.zeros((1, V)), np.random.default_rng(0), trust_q=True
+        )
 
 
 def test_identical_draft_always_accepted() -> None:
@@ -100,7 +105,7 @@ def test_identical_draft_always_accepted() -> None:
         tree.nodes[i].child_q = q
         y = q.sample(rng)
         tree.add(i, y)
-        res = verify_sampled(tree, pc, np.stack([pc, pc]), rng)
+        res = verify_sampled(tree, pc, np.stack([pc, pc]), rng, trust_q=True)
         assert res.num_accepted == 2
         assert res.bonus
     assert p.sum() == pytest.approx(1.0)

@@ -47,7 +47,10 @@
 ## Why correctness never depends on the client
 
 Verification accepts a drafted token only when the target model would have produced it
-(greedy), or with exactly the target's probability (sampled). A buggy or malicious client
+(greedy), or with exactly the target's probability (sampled). In sampled mode the server
+does not use the draft distributions clients send unless it is started with
+`--trust-client-draft-probs`, because a client that lies about them could otherwise steer
+the output; each drafted token is verified as a point mass instead. A buggy or malicious client
 can waste its own rounds, never change the output — so drafting can run on untrusted
 devices, including strangers' browsers. The tests check this directly: greedy output is
 compared token for token with plain greedy decoding, and sampled output distributions are

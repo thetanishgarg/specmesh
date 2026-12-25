@@ -70,7 +70,7 @@ def _speculative_tokens_per_round(lm: ToyLM, gamma: int, rng, rounds: int) -> fl
             parent = tree.add(parent, x)
             cur = [*cur, x]
             node_p.append(lm.p(cur))
-        res = verify_sampled(tree, lm.p(ctx), np.array(node_p), rng)
+        res = verify_sampled(tree, lm.p(ctx), np.array(node_p), rng, trust_q=True)
         ctx += res.tokens
         n += len(res.tokens)
     return n / rounds

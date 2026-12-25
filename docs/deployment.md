@@ -70,7 +70,10 @@ after `idle_shutdown_minutes` without sessions. Outputs the gateway, API and das
 
 ## Security model
 
-- **Output integrity** is guaranteed by verification; clients are untrusted by design.
+- **Output integrity** is guaranteed by verification; clients are untrusted by design. In
+  sampled mode this holds because the server ignores client-sent draft distributions by
+  default; `--trust-client-draft-probs` raises acceptance but lets a dishonest client steer
+  sampled output, so use it only when every drafting client is yours.
 - **Abuse**: per-key rate limits (token bucket), per-session queue limits, server node budgets,
   automatic throttling of low-acceptance sessions, frame validation at the gateway, fuzz tests
   on every decoder.

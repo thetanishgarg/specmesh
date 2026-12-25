@@ -61,6 +61,7 @@ def _run(
                 rp,
                 npd.reshape(len(tree), -1) if len(tree) else np.zeros((0, SPEC.vocab_size)),
                 rng,
+                trust_q=True,
             )
         if learn:
             per_node, _ = builder.outcomes(built, res.accepted, res.bonus, not params.greedy)

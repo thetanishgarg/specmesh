@@ -80,6 +80,7 @@ class Engine:
         max_inflight: int = 3,
         max_context: int = 32768,
         max_sessions: int = 4096,
+        trust_client_draft_probs: bool = False,
     ) -> None:
         self.backend = backend
         self.tokenizer = tokenizer
@@ -89,6 +90,9 @@ class Engine:
         self.max_inflight = max_inflight
         self.max_context = max_context
         self.max_sessions = max_sessions
+        # Sampled verification uses client-sent draft distributions only when every client is
+        # trusted; otherwise a client could steer the output by lying about them.
+        self.trust_client_draft_probs = trust_client_draft_probs
         self.sessions: dict[tuple[str, int], GenSession] = {}
         self._recently_closed: deque[tuple[str, int]] = deque(maxlen=8192)
         self._recently_closed_set: set[tuple[str, int]] = set()
@@ -294,7 +298,9 @@ class Engine:
                 if len(tree)
                 else np.zeros((0, len(root_p)))
             )
-            res = verify_sampled(tree, root_p, node_p, s.rng)
+            res = verify_sampled(
+                tree, root_p, node_p, s.rng, trust_q=self.trust_client_draft_probs
+            )
             final_dist = root_p if res.final_from < 0 else node_p[res.final_from]
         kept: list[int] = []
         reason = FinishReason.NONE

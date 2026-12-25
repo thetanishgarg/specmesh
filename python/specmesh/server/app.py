@@ -71,6 +71,9 @@ class ServerConfig:
     federated_noise: float = 0.0
     # demo only: delay every frame the server sends, to show a slow link on localhost
     simulated_rtt_ms: float = 0.0
+    # Use client-sent draft distributions in sampled mode. Only for deployments where every
+    # drafting client is trusted: a dishonest client can otherwise steer sampled output.
+    trust_client_draft_probs: bool = False
 
 
 ENGINE: web.AppKey[Engine] = web.AppKey("engine", Engine)
@@ -101,6 +104,7 @@ def create_app(
             metrics=Metrics(),
             max_inflight=cfg.max_inflight,
             max_context=cfg.max_context,
+            trust_client_draft_probs=cfg.trust_client_draft_probs,
         )
     backend = engine.backend
     metrics = engine.metrics

@@ -64,7 +64,9 @@ around them:
   publishes a price per guess that rises with load, and devices shrink their trees when it
   is busy.
 - **Devices are untrusted.** The server never accepts a token its own model would not have
-  produced, so a slow, wrong or malicious device can only waste its own time.
+  produced, so a slow, wrong or malicious device can only waste its own time. With sampling,
+  the server ignores the draft probabilities a device reports unless you tell it to trust
+  them (`--trust-client-draft-probs`), so a device cannot bias the output by lying.
 
 ## Proof
 
