@@ -60,6 +60,7 @@ async fn start(
     let gw = Gateway::new(Config {
         backends,
         key_hashes: keys,
+        max_sessions: 100,
     });
     let (qcfg, cert_der) = server_config(None).unwrap();
     let endpoint = quinn::Endpoint::server(qcfg, "127.0.0.1:0".parse().unwrap()).unwrap();
@@ -140,11 +141,11 @@ async fn quic_and_ws_relay_to_backend() {
         .await
         .unwrap();
     ws.send(Message::Binary(hello("", "s2"))).await.unwrap();
-    // malformed frames are dropped at the edge, not forwarded
+    // malformed frames are answered at the edge, not forwarded
     ws.send(Message::Binary(vec![0x99, 1, 2, 3])).await.unwrap();
     ws.send(Message::Binary(hb)).await.unwrap();
     let mut got = Vec::new();
-    while got.len() < 2 {
+    while got.len() < 3 {
         if let Some(Ok(Message::Binary(b))) = ws.next().await {
             got.push(decode(&b).unwrap());
         }
@@ -156,13 +157,69 @@ async fn quic_and_ws_relay_to_backend() {
             ..
         }
     ));
-    assert_eq!(
-        got[1],
-        Frame::Heartbeat {
-            t_ns: 42,
-            echo: true
-        }
+    let rest = &got[1..]; // the error and the backend's answer may arrive in either order
+    assert!(rest.contains(&Frame::Heartbeat {
+        t_ns: 42,
+        echo: true
+    }));
+    assert!(rest.iter().any(|f| matches!(
+        f,
+        Frame::Control { kind: FrameType::Error, body } if body["code"] == "protocol"
+    )));
+}
+
+/// A URL nothing listens on.
+async fn dead_backend() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("ws://{}/smp", l.local_addr().unwrap())
+}
+
+#[tokio::test]
+async fn sessions_fail_over_when_a_backend_is_down() {
+    let live = mock_backend("live").await;
+    let (qaddr, _, cert) = start(vec![dead_backend().await, live], HashSet::new()).await;
+    let ep = quic_client(cert);
+    for i in 0..8 {
+        // about half of these prefer the dead backend
+        let got = quic_exchange(&ep, qaddr, vec![hello("", &format!("s{i}"))], 1).await;
+        assert!(matches!(&got[0], Frame::Control { body, .. } if body["model"] == "live"));
+    }
+}
+
+#[tokio::test]
+async fn no_backend_is_reported_to_the_client() {
+    let (qaddr, _, cert) = start(vec![dead_backend().await], HashSet::new()).await;
+    let ep = quic_client(cert);
+    let got = quic_exchange(&ep, qaddr, vec![hello("", "x")], 1).await;
+    assert!(
+        matches!(&got[0], Frame::Control { kind: FrameType::Error, body } if body["code"] == "unavailable")
     );
+}
+
+#[test]
+fn tls_key_formats() {
+    // cert-manager and openssl write SEC1 / PKCS#1 keys by default, not only PKCS#8
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let dir = std::env::temp_dir().join(format!("specmesh-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (cert, key) = (dir.join("tls.crt"), dir.join("tls.key"));
+    std::fs::write(&cert, ck.cert.pem()).unwrap();
+    let load = || server_config(Some((cert.to_str().unwrap(), key.to_str().unwrap())));
+    std::fs::write(&key, ck.key_pair.serialize_pem()).unwrap();
+    load().unwrap();
+    let sec1 = std::process::Command::new("openssl")
+        .args(["ec", "-in"])
+        .arg(&key)
+        .output();
+    if let Ok(out) = sec1 {
+        if out.stdout.starts_with(b"-----BEGIN EC PRIVATE KEY") {
+            std::fs::write(&key, out.stdout).unwrap();
+            load().unwrap();
+        }
+    }
+    std::fs::write(&key, "nonsense").unwrap();
+    assert!(load().is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
