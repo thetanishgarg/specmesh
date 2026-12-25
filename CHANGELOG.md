@@ -38,6 +38,7 @@
 - SMP/1: `resume_from` in OPEN_GEN, `features` in WELCOME, error codes `overloaded` and
   `unavailable`. Older peers keep working.
 - `--engine-args`, `--session-idle-s`, `SPECMESH_API_KEY`; `/metrics` on the gateway.
+- `docs/gpu-test-plan.md` and `scripts/compare_outputs.py`: the first real-GPU run, step by step.
 - With `--auth`, `/metrics`, `/api/stats` and `/dashboard` need a key; `--public-metrics` keeps
   them open for private-network scrapers.
 - The Transformers backend checks at start that tree scoring matches plain decoding, and

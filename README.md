@@ -163,7 +163,7 @@ for await (const tokens of client.generate({ messages, params: { temperature: 0,
 More: [quickstart](docs/quickstart.md) · [deployment](docs/deployment.md) (Docker Compose,
 Helm, Terraform) · [devices](docs/devices.md) (Mac, iPhone, browsers) ·
 [architecture](docs/architecture.md) · [algorithms](docs/algorithms.md) ·
-[protocol](proto/SMP1.md)
+[protocol](proto/SMP1.md) · [GPU test plan](docs/gpu-test-plan.md)
 
 ## What is in the box
 

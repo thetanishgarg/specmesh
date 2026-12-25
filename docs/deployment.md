@@ -94,7 +94,9 @@ The gateway has its own `/metrics` on its health port (sessions, rejections, fai
   greedy decoding, and sampled output is drawn by the server itself (coupled sampling).
   `--trust-client-draft-probs` raises sampled acceptance by using the draft distribution a
   client reports; with it, a dishonest client can steer its own sampled output, so enable it
-  only when every drafting device is yours. Seeded requests are always coupled. See [architecture](architecture.md#why-correctness-never-depends-on-the-client).
+  only when every drafting device is yours. Seeded requests are always coupled. With
+  `--backend vllm`, vLLM verifies client drafts as plain tokens with its own rejection
+  sampler, which needs nothing from the client, so the flag has no effect there. See [architecture](architecture.md#why-correctness-never-depends-on-the-client).
 - **Operator endpoints:** with `--auth`, `/metrics`, `/api/stats` and `/dashboard` need a valid
   key (`Authorization: Bearer KEY`, or `?api_key=KEY`, e.g. `/dashboard?api_key=KEY`).
   `--public-metrics` leaves them open for a Prometheus or idle check on a private network; the
