@@ -3,14 +3,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # the release runs all of this first
+
+permissions:
+  contents: read
 
 jobs:
   python:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "${{ matrix.python-version }}" }
       - name: Install
         run: |
           pip install --extra-index-url https://download.pytorch.org/whl/cpu torch
@@ -22,7 +30,19 @@ jobs:
           ruff format --check specmesh tests
           mypy specmesh
       - name: Test (includes the correctness gate and distribution tests)
-        run: cd python && pytest -q
+        run: cd python && pytest -q -n auto
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install build twine && python -m build python && twine check --strict python/dist/*
+      - name: A clean install of the wheel runs the demo
+        run: |
+          python -m venv /tmp/clean && /tmp/clean/bin/pip install python/dist/*.whl
+          cd /tmp && clean/bin/specmesh doctor && clean/bin/specmesh demo --tokens 40
 
   rust:
     runs-on: ubuntu-latest
@@ -66,6 +86,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
       - run: cd web && npm ci && npm run build
+      - name: The demo bundle served by Python is up to date
+        run: git diff --exit-code -- python/specmesh/server/static/demo
 
   deploy-lint:
     runs-on: ubuntu-latest
@@ -73,6 +95,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: azure/setup-helm@v4
       - run: helm lint deploy/helm/specmesh && helm template t deploy/helm/specmesh --set server.replicas=2 > /dev/null
+      - run: >-
+          helm template t deploy/helm/specmesh --set autoscaling.enabled=true,serviceMonitor.enabled=true
+          --set server.auth.enabled=true,server.auth.keysSecret=k,gateway.tlsSecret=t > /dev/null
       - uses: hashicorp/setup-terraform@v3
       - run: cd deploy/terraform/aws && terraform fmt -check && terraform init -backend=false && terraform validate
       - uses: hadolint/hadolint-action@v3.1.0
@@ -101,6 +126,10 @@ jobs:
         run: |
           if [ "${{ matrix.file }}" = "deploy/docker/Dockerfile.server" ]; then
             docker run --rm --entrypoint specmesh specmesh-ci:test doctor
+            docker run -d --name s -p 8642:8642 specmesh-ci:test --backend toy --host 0.0.0.0 --auth
+            for i in $(seq 30); do curl -sf localhost:8642/healthz && break; sleep 1; done
+            key=$(docker exec s specmesh keys create ci)
+            curl -sf localhost:8642/v1/completions -H "Authorization: Bearer $key" -d '{"prompt":"ka","max_tokens":4}'
           else
             docker run --rm specmesh-ci:test --help
           fi
