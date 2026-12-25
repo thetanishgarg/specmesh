@@ -9,13 +9,18 @@ Routes
 ``GET  /metrics``              Prometheus text exposition
 ``GET  /api/stats``            JSON snapshot for the dashboard
 ``GET  /dashboard``            live operator dashboard
-``GET  /healthz``              liveness
+``GET  /healthz``              liveness (503 when the engine has stopped)
+
+With ``--auth``, ``/metrics``, ``/api/stats`` and ``/dashboard`` need a valid API key too
+(``Authorization: Bearer`` or ``?api_key=``), unless the server runs with ``--public-metrics``
+for a Prometheus or idle check on a private network. ``/healthz`` is always open.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 import uuid
@@ -43,12 +48,18 @@ from ..protocol import (
     encode,
 )
 from ..sampling import SamplingParams
-from ..tokenizers import Tokenizer
+from ..tokenizers import Tokenizer, normalize_messages
 from .adapters import AdapterHub
 from .auth import KeyInfo, KeyStore
-from .engine import Engine, EngineError
+from .engine import Engine, EngineError, Overloaded
 from .metrics import Metrics
-from .openai_api import GenHandle, GenRequest, add_openai_routes, generation_handle
+from .openai_api import (
+    GenHandle,
+    GenRequest,
+    add_openai_routes,
+    error_body,
+    generation_handle,
+)
 
 log = logging.getLogger("specmesh.server")
 
@@ -65,6 +76,12 @@ class ServerConfig:
     max_inflight: int = 3
     max_context: int = 32768
     default_max_tokens: int = 256
+    session_idle_s: float = 600.0
+    # Use the draft distributions clients report (rejection sampling, more accepted drafts).
+    # Only for fleets of trusted devices: a dishonest client could then steer sampled output.
+    trust_client_draft_probs: bool = False
+    # with require_auth: leave /metrics, /api/stats and /dashboard open (private networks)
+    public_metrics: bool = False
     cors: bool = True
     hello_timeout: float = 10.0
     federated_min_clients: int = 3
@@ -101,6 +118,8 @@ def create_app(
             metrics=Metrics(),
             max_inflight=cfg.max_inflight,
             max_context=cfg.max_context,
+            session_idle_s=cfg.session_idle_s,
+            trust_client_draft_probs=cfg.trust_client_draft_probs,
         )
     backend = engine.backend
     metrics = engine.metrics
@@ -133,22 +152,32 @@ def create_app(
     def check_key(key: str | None) -> KeyInfo | None:
         if keys is None:
             return KeyInfo("anonymous", 10**9)
-        info = keys.check(key)
-        if info is None:
-            return None
-        return info if keys.allow(info) else KeyInfo("__rate_limited__", 0)
+        return keys.check(key)
 
-    async def http_auth(request: web.Request) -> None:
+    async def http_auth(request: web.Request) -> KeyInfo:
         info = check_key(key_from_request(request))
         if info is None:
             raise web.HTTPUnauthorized(
-                text='{"error":{"message":"invalid API key"}}', content_type="application/json"
+                text=json.dumps(error_body("invalid API key", "authentication_error")),
+                content_type="application/json",
             )
-        if info.name == "__rate_limited__":
+        if keys is not None and not keys.allow(info):
             raise web.HTTPTooManyRequests(
-                text='{"error":{"message":"rate limit"}}', content_type="application/json"
+                text=json.dumps(error_body("rate limit reached", "rate_limit_error")),
+                content_type="application/json",
             )
         metrics.http_requests += 1
+        return info
+
+    def ops_auth(request: web.Request) -> None:
+        """Operator pages: a valid key when auth is on; no rate limit, so scrapers keep working."""
+        if keys is None or cfg.public_metrics:
+            return
+        if check_key(key_from_request(request)) is None:
+            raise web.HTTPUnauthorized(
+                text=json.dumps(error_body("invalid API key", "authentication_error")),
+                content_type="application/json",
+            )
 
     # ------------------------------------------------------------------ OpenAI (loopback)
     async def generate(req: GenRequest) -> GenHandle:
@@ -158,6 +187,7 @@ def create_app(
             req.params,
             messages=req.messages,
             prompt=req.prompt,
+            prompt_tokens=req.prompt_tokens,
             json_keys=req.json_keys,
         )
         return generation_handle(gen)
@@ -172,10 +202,20 @@ def create_app(
     )
 
     # ------------------------------------------------------------------ SMP/1 WebSocket
+    live_ws: set[web.WebSocketResponse] = set()
+
+    async def on_shutdown(app: web.Application) -> None:
+        # tell devices to go elsewhere now; they reconnect and resume (SIGTERM, rolling update)
+        await asyncio.gather(
+            *(ws.close(code=1001, message=b"server shutting down") for ws in list(live_ws)),
+            return_exceptions=True,
+        )
+
     async def smp(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(max_msg_size=4 << 20, heartbeat=30)
         await ws.prepare(request)
         conn_id = uuid.uuid4().hex[:12]
+        live_ws.add(ws)
         outq: asyncio.Queue[Message] = asyncio.Queue()
 
         delayq: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
@@ -205,6 +245,8 @@ def create_app(
         wtask = asyncio.create_task(writer())
         out = outq.put_nowait
         authed = False
+        api_key: str | None = None
+        opens: dict[int, asyncio.Task] = {}
         try:
             try:
                 first = await ws.receive(timeout=cfg.hello_timeout)
@@ -223,13 +265,14 @@ def create_app(
                 await asyncio.sleep(0.05)
                 await ws.close(code=4001)
                 return ws
-            info = check_key(hello.body.get("api_key"))
-            if info is None or info.name == "__rate_limited__":
+            sent_key = hello.body.get("api_key")
+            api_key = sent_key if isinstance(sent_key, str) else None
+            if check_key(api_key) is None:
                 out(
                     control(
                         FrameType.ERROR,
                         code="unauthorized",
-                        message="invalid API key or rate limited",
+                        message="invalid API key",
                     )
                 )
                 await asyncio.sleep(0.05)
@@ -246,6 +289,7 @@ def create_app(
                     tokenizer=tokenizer.fingerprint,
                     vocab_size=backend.vocab_size,
                     eos_token_ids=list(tokenizer.eos_token_ids),
+                    features=["resume"],
                 )
             )
             out(engine.policy_for())
@@ -260,8 +304,12 @@ def create_app(
                 except ProtocolError as e:
                     out(control(FrameType.ERROR, code="protocol", message=str(e)))
                     continue
-                await _handle(msg, conn_id, out)
+                _handle(msg, conn_id, out, api_key, opens)
         finally:
+            live_ws.discard(ws)
+            for t in opens.values():
+                t.cancel()
+            await asyncio.gather(*opens.values(), return_exceptions=True)
             engine.close_conn(conn_id)
             # let queued frames flush briefly
             for _ in range(20):
@@ -279,7 +327,67 @@ def create_app(
                 log.info("connection %s closed before HELLO", conn_id)
         return ws
 
-    async def _handle(msg: Message, conn_id: str, out) -> None:  # type: ignore[no-untyped-def]
+    async def _open(body: dict[str, Any], conn_id: str, out, api_key: str | None) -> None:  # type: ignore[no-untyped-def]
+        rid: Any = body.get("request_id")
+        try:
+            if type(rid) is not int or not 0 <= rid <= 0xFFFFFFFF:
+                rid = None
+                raise EngineError("request_id must be an unsigned 32-bit integer")
+            # each generation counts against the key, and a revoked key stops working even on
+            # a socket that is already open
+            info = check_key(api_key)
+            if info is None:
+                raise EngineError("invalid API key")
+            if keys is not None and not keys.allow(info):
+                raise Overloaded("rate limit")
+            params = SamplingParams.from_json(body.get("sampling") or {})
+            if body.get("prompt_tokens") is not None:
+                prompt = [int(t) for t in body["prompt_tokens"]]
+            elif body.get("messages") is not None:
+                prompt = tokenizer.chat(normalize_messages(body["messages"]))
+            elif body.get("prompt") is not None:
+                prompt = tokenizer.encode(str(body["prompt"]))
+            else:
+                raise EngineError("OPEN_GEN needs prompt_tokens, messages or prompt")
+            await engine.open(
+                conn_id,
+                rid,
+                prompt,
+                params,
+                out,
+                want_soft_labels=bool(body.get("soft_labels")),
+                resumed=int(body.get("resume_from") or 0),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if isinstance(e, EngineError | ValueError | TypeError | KeyError | OverflowError):
+                code, text = getattr(e, "code", "open"), str(e)
+            else:  # a chat template, a tokenizer...: always answer, or the client would wait
+                log.exception("OPEN_GEN failed")
+                code, text = "open", "internal error while opening the request"
+            out(
+                control(
+                    FrameType.ERROR,
+                    code="open" if code == "request" else code,
+                    message=text,
+                    request_id=rid,
+                )
+            )
+            return
+        out(
+            control(
+                FrameType.PREFILLED,
+                request_id=rid,
+                prompt_tokens=prompt,
+                base_len=len(prompt),
+                eos_token_ids=list(tokenizer.eos_token_ids),
+            )
+        )
+
+    def _handle(  # type: ignore[no-untyped-def]
+        msg: Message, conn_id: str, out, api_key: str | None, opens: dict[int, asyncio.Task]
+    ) -> None:
         if isinstance(msg, DraftTreeMsg):
             try:
                 engine.submit(conn_id, msg)
@@ -295,41 +403,18 @@ def create_app(
         elif isinstance(msg, Control):
             body = msg.body
             if msg.type == FrameType.OPEN_GEN:
+                # prefill may take seconds: do not stop reading the other generations' trees
                 rid = body.get("request_id")
-                try:
-                    rid = int(rid)  # type: ignore[arg-type]
-                    params = SamplingParams.from_json(body.get("sampling", {}))
-                    if body.get("prompt_tokens") is not None:
-                        prompt = [int(t) for t in body["prompt_tokens"]]
-                    elif body.get("messages") is not None:
-                        prompt = tokenizer.chat(body["messages"])
-                    elif body.get("prompt") is not None:
-                        prompt = tokenizer.encode(str(body["prompt"]))
-                    else:
-                        raise EngineError("OPEN_GEN needs prompt_tokens, messages or prompt")
-                    await engine.open(
-                        conn_id,
-                        rid,
-                        prompt,
-                        params,
-                        out,
-                        want_soft_labels=bool(body.get("soft_labels")),
-                    )
-                except (EngineError, ValueError, TypeError, KeyError) as e:
-                    out(control(FrameType.ERROR, code="open", message=str(e), request_id=rid))
-                    return
-                out(
-                    control(
-                        FrameType.PREFILLED,
-                        request_id=rid,
-                        prompt_tokens=prompt,
-                        base_len=len(prompt),
-                        eos_token_ids=list(tokenizer.eos_token_ids),
-                    )
-                )
+                n = rid if type(rid) is int and rid not in opens else -1 - id(body)
+                task = asyncio.create_task(_open(body, conn_id, out, api_key))
+                opens[n] = task
+                task.add_done_callback(lambda _t: opens.pop(n, None))
             elif msg.type == FrameType.CLOSE_GEN:
-                with contextlib.suppress(TypeError, ValueError):
-                    engine.close(conn_id, int(body.get("request_id")))  # type: ignore[arg-type]
+                rid = body.get("request_id")
+                if type(rid) is int:
+                    if rid in opens:
+                        opens[rid].cancel()  # still prefilling
+                    engine.close(conn_id, rid)
             else:
                 out(
                     control(
@@ -344,7 +429,7 @@ def create_app(
         base, per = policy.step_model()
         return {
             "budget": policy.budget,
-            "load_level": policy.load_level,
+            "load_level": policy.current_load(),
             "verify_base_ms": base * 1000,
             "verify_per_node_us": per * 1e6,
             "model": backend.model_id,
@@ -352,17 +437,23 @@ def create_app(
         }
 
     async def metrics_h(request: web.Request) -> web.Response:
+        ops_auth(request)
         return web.Response(
             text=metrics.prometheus(len(engine.sessions), extra()), content_type="text/plain"
         )
 
     async def stats_h(request: web.Request) -> web.Response:
+        ops_auth(request)
         return web.json_response(metrics.snapshot(len(engine.sessions), extra()))
 
     async def health(request: web.Request) -> web.Response:
-        return web.json_response({"ok": True, "model": backend.model_id, "version": __version__})
+        ok = bool(getattr(engine, "healthy", True))
+        return web.json_response(
+            {"ok": ok, "model": backend.model_id, "version": __version__}, status=200 if ok else 503
+        )
 
     async def dashboard(request: web.Request) -> web.Response:
+        ops_auth(request)
         html = resources.files("specmesh.server").joinpath("static/dashboard.html").read_text()
         return web.Response(text=html, content_type="text/html")
 
@@ -416,6 +507,7 @@ def create_app(
         server_ds.pool.shutdown(wait=False)
 
     app.on_startup.append(on_start)
+    app.on_shutdown.append(on_shutdown)
     app.on_cleanup.append(on_stop)
     return app
 

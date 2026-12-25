@@ -8,11 +8,19 @@ what is output, and it is lossless.
 - **Greedy:** accept the longest path whose tokens equal the target's arg max; append the
   target's own next token. Output equals plain greedy decoding (`tests/test_verify.py`,
   `tests/test_hf_backend.py` with real transformers, `tests/test_e2e.py` over sockets).
-- **Sampled:** multi-step speculative sampling. Draws at a node are i.i.d. from the node's
+- **Coupled (sampled, the default):** the server samples each token from the target with one
+  random number and follows the tree while the draws agree with it. It needs no assumption
+  about the client's `q` and accepts a draft with probability `p(x)`, so a lying client
+  gains nothing (see `architecture.md` and `tests/test_robustness.py`). Seeded requests
+  always use it, so a seed gives the same text with or without drafting.
+- **Rejection sampling (sampled, `--trust-client-draft-probs`):** multi-step speculative
+  sampling. Draws at a node are i.i.d. from the node's
   draft distribution `q`; duplicates are collapsed with a multiplicity and replayed in a
   uniformly random order of the multiset (exchangeability restores the i.i.d. order). After a
   rejection the target becomes the residual `max(0, r − q)/(1 − Σ min(r, q))`. A chi-square
   test over 60,000 trials per configuration checks the joint law of the first two tokens.
+  It accepts more drafts (`min(1, p/q)`) but is exact only if the client really drew from
+  the `q` it reports, so it is for fleets of trusted devices.
 - **Truncation:** a server may drop whole sibling groups (charged by draws) but never part
   of one — dropping selected draws would bias verification.
 

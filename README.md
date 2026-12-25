@@ -63,15 +63,17 @@ around them:
 - **Many users share one GPU.** Every extra guess slows the step for everyone, so the server
   publishes a price per guess that rises with load, and devices shrink their trees when it
   is busy.
-- **Devices are untrusted.** The server never accepts a token its own model would not have
-  produced, so a slow, wrong or malicious device can only waste its own time.
+- **Devices are untrusted.** Every token is checked by the server, so a slow, wrong or
+  malicious device only wastes its own time. With sampling, the server draws each token
+  itself and never relies on what a device reports about its drafts, so no device can steer
+  the output. (`--trust-client-draft-probs` accepts more drafts for fleets of devices you
+  control; see [the security model](docs/deployment.md#security-model).)
 
 ## Proof
 
 ### The answer does not change
 
-Greedy decoding gives the same tokens as the model alone, every time. This is checked in CI
-on every commit, end to end:
+Greedy decoding gives the same tokens as the model alone. This is checked in CI end to end:
 
 | What is compared | Where |
 | --- | --- |
@@ -83,12 +85,17 @@ on every commit, end to end:
 
 With sampling (temperature > 0), outputs are random, so the guarantee is about the
 distribution: SpecMesh samples from exactly the model's distribution, however bad the draft.
+With a `seed`, the text is the same with and without drafting.
 Here the draft model favours tokens 3 and 5; SpecMesh's output follows the target instead:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proof-sampled-dark.svg">
   <img src="docs/assets/proof-sampled-light.svg" alt="Bar chart of six tokens: the draft model's proposals differ sharply from the target model, while SpecMesh's measured output frequencies match the target model's probabilities; chi-square p = 0.26 over 60,000 trials" width="640">
 </picture>
+
+On a real GPU, "the same" has the usual limit: batch size and shape change the last bits of
+floating-point logits, so when two tokens are almost exactly tied, any two runs of the same
+model can differ, with or without SpecMesh.
 
 [`test_verify.py`](python/tests/test_verify.py) runs chi-square tests like this on trees with
 repeated draws and several levels. The SMP/1 wire format has one set of
@@ -156,7 +163,7 @@ for await (const tokens of client.generate({ messages, params: { temperature: 0,
 More: [quickstart](docs/quickstart.md) · [deployment](docs/deployment.md) (Docker Compose,
 Helm, Terraform) · [devices](docs/devices.md) (Mac, iPhone, browsers) ·
 [architecture](docs/architecture.md) · [algorithms](docs/algorithms.md) ·
-[protocol](proto/SMP1.md)
+[protocol](proto/SMP1.md) · [GPU test plan](docs/gpu-test-plan.md)
 
 ## What is in the box
 
@@ -165,7 +172,7 @@ Helm, Terraform) · [devices](docs/devices.md) (Mac, iPhone, browsers) ·
 | `specmesh serve` | Verification server for vLLM or Transformers; OpenAI API, dashboard, metrics, API keys |
 | `specmesh connect` | Device daemon: drafting with MLX, llama.cpp, PyTorch or prompt lookup; local OpenAI endpoint |
 | `@specmesh/web` | Browser client with WebGPU drafting and a React hook |
-| `specmesh-gateway` | Rust edge: QUIC and WebSocket, key checks, sticky routing to the replica holding a user's cache |
+| `specmesh-gateway` | Rust edge: QUIC and WebSocket, key checks, sticky routing, failover between servers |
 | Deploy kit | Docker images, Compose with Prometheus and Grafana, Helm chart, Terraform for one AWS GPU VM |
 | `specmesh bench`, `specmesh replay` | Simulator and real-server benchmarks; the exact replay estimator from the paper |
 
@@ -175,12 +182,12 @@ SpecMesh is pre-release. What has and has not been run:
 
 | Part | State |
 | --- | --- |
-| Verification, protocol, server, client, daemon, OpenAI API, algorithms | Tested on CPU with the demo model, a synthetic model and a tiny real transformer |
+| Verification, protocol, server, client, daemon, OpenAI API, algorithms | Tested on CPU with the demo model, a synthetic model and a tiny real transformer, including lost connections, failing backends and hostile input |
 | Rust gateway | Tested, including Python ↔ gateway ↔ server |
 | Browser package and demo | Tested in Node and headless Chrome against a live server |
 | Docker images (server, gateway) | Built and smoke-tested in CI |
-| vLLM integration | Engine tested against a simulated vLLM; **not yet run on a GPU** |
-| MLX and llama.cpp drafters | Written; **not yet run on device** ([how to check yours](docs/devices.md)) |
+| vLLM integration | Written for vLLM 0.36 and tested against a simulated vLLM; **not yet run on a GPU** |
+| MLX and llama.cpp drafters | Logits checked against PyTorch on a Linux CPU with a tiny model; **not yet run on Apple hardware** ([how to check yours](docs/devices.md)) |
 | Helm chart, Terraform | Linted and validated in CI; not yet deployed |
 
 If you run it on a GPU or a Mac, please open an issue with what you saw, good or bad.
@@ -203,5 +210,5 @@ before drafting.
 
 ## Contributing
 
-Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security
+Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Changes: [CHANGELOG.md](CHANGELOG.md). Security
 reports: [SECURITY.md](SECURITY.md). Licensed under [Apache-2.0](LICENSE).

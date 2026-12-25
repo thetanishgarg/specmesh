@@ -15,7 +15,8 @@ specmesh connect wss://gpu.example.com --drafter mlx:mlx-community/Qwen2.5-0.5B-
 branches, so walking down a branch costs one token per step. Without MLX,
 `--drafter hf:<model>` runs on the GPU through PyTorch's MPS backend.
 
-Validate MLX on your Mac (CI has no Apple hardware):
+`MLXDrafter` and `LlamaCppDrafter` were checked against PyTorch on a Linux CPU (same logits up
+to rounding, tiny Llama model). They have not run on Apple hardware yet, so check yours:
 
 ```bash
 pip install "specmesh[mlx,dev]"

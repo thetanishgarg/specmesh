@@ -79,9 +79,17 @@ def test_greedy_builder_accepts_multiple_tokens_per_round() -> None:
 
 
 def test_sampled_builder_produces_valid_trees_and_gains() -> None:
-    tpr, size = _run(
-        TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0)), SAMPLED, lam=20.0
-    )
+    # one short run is mostly luck (easy or hard text), so average several; a seed alone does
+    # not fix the outcome, because the last bits of a BLAS dot product vary between runs
+    runs = [
+        _run(
+            TreeBuilder(limits=BuildLimits(max_nodes=48, draws=2, time_budget=30.0), seed=i),
+            SAMPLED,
+            lam=20.0,
+        )
+        for i in range(8)
+    ]
+    tpr, size = np.mean(runs, axis=0)
     assert size > 2
     assert tpr > 1.3
 

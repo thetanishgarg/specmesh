@@ -16,6 +16,7 @@ server rations verification work:
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 
 
@@ -48,6 +49,14 @@ class PolicyController:
     _n: float = 0.0
     load_level: float = 0.0
     sessions_per_step: float = 1.0
+    load_half_life_s: float = 5.0
+    _last_step: float = field(default_factory=time.monotonic)
+
+    def current_load(self) -> float:
+        """``load_level``, fading while no steps run. Without the fade an idle server would
+        report its last busy step forever and an autoscaler would never scale down."""
+        idle = max(time.monotonic() - self._last_step - 1.0, 0.0)
+        return self.load_level * 0.5 ** (idle / self.load_half_life_s)
 
     def record_step(self, seconds: float, nodes: int, sessions: int = 1) -> None:
         """AIMD on the budget after every engine step that verified ``nodes`` nodes."""
@@ -57,6 +66,7 @@ class PolicyController:
         elif seconds < 0.9 * self.target_step_s:
             self.budget = min(self.max_budget, self.budget + self.additive)
         self.load_level = min(1.0, seconds / self.target_step_s)
+        self._last_step = time.monotonic()
         d = 0.99
         self._n = self._n * d + 1
         self._sx = self._sx * d + nodes

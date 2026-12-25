@@ -93,7 +93,7 @@ function draw() {
 }
 async function tick() {
   try {
-    const r = await fetch("/api/stats"); const s = await r.json();
+    const r = await fetch("/api/stats" + location.search); const s = await r.json();
     $("dot").className = "dot"; $("model").textContent = `${s.model} · v${s.version}`;
     $("saved").textContent = fmt(s.target_steps_saved);
     $("tpr").textContent = fmt(s.tokens_per_round, 2);

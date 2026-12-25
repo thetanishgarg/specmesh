@@ -28,6 +28,7 @@ spec:
     - type: prometheus
       metadata:
         serverAddress: {{ .Values.autoscaling.prometheusAddress }}
-        query: avg(specmesh_policy_load_level)
+        # KEDA divides by the number of replicas, so this must be a sum
+        query: {{ .Values.autoscaling.query | default "sum(specmesh_policy_load_level)" | quote }}
         threshold: {{ .Values.autoscaling.targetLoad | quote }}
 {{- end }}

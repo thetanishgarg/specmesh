@@ -27,9 +27,15 @@ variable "allowed_cidr" {
 }
 
 variable "clients_cidr" {
-  description = "CIDR allowed to reach the gateway (drafting devices)."
+  description = "CIDR allowed to reach the gateway (drafting devices). Default: allowed_cidr."
   type        = string
-  default     = "0.0.0.0/0"
+  default     = null
+}
+
+variable "auth" {
+  description = "Require API keys. Create them with the command in the create_key output."
+  type        = bool
+  default     = true
 }
 
 variable "key_name" {
@@ -48,8 +54,14 @@ variable "repo" {
   default = "https://github.com/thetanishgarg/specmesh.git"
 }
 
+variable "repo_ref" {
+  description = "Branch or tag to deploy."
+  type        = string
+  default     = "main"
+}
+
 variable "idle_shutdown_minutes" {
-  description = "Stop the instance after this many minutes without active sessions (0 = never)."
+  description = "Stop the instance after this many minutes without any request (0 = never)."
   type        = number
   default     = 60
 }

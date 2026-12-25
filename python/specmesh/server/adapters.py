@@ -35,19 +35,29 @@ class AdapterHub:
         clip_norm: float = 1.0,
         noise_multiplier: float = 0.0,
         max_bytes: int = 64 << 20,
+        max_pools: int = 32,
         seed: int | None = None,
     ) -> None:
         self.min_clients = min_clients
         self.clip_norm = clip_norm
         self.noise_multiplier = noise_multiplier
         self.max_bytes = max_bytes
+        self.max_pools = max_pools
         self.pools: dict[str, _Pool] = {}
         self.rng = np.random.default_rng(seed)
 
     def submit(self, drafter: str, client: str, d: State) -> bool:
-        pool = self.pools.setdefault(drafter, _Pool())
-        if pool.base is not None and set(d) != set(pool.base):
-            raise KeyError("delta does not match the published adapter's parameters")
+        if drafter not in self.pools and len(self.pools) >= self.max_pools:
+            raise ValueError("too many drafters")
+        if not all(np.isfinite(v).all() for v in d.values()):
+            raise ValueError("delta has non-finite values")
+        pool = self.pools.get(drafter) or _Pool()
+        like = pool.base if pool.base is not None else next(iter(pool.pending.values()), None)
+        if like is not None and {k: v.shape for k, v in d.items()} != {
+            k: v.shape for k, v in like.items()
+        }:
+            raise KeyError("delta does not match this drafter's parameters")
+        self.pools[drafter] = pool
         pool.pending[client] = d
         if len(pool.pending) < self.min_clients:
             return False
@@ -70,10 +80,12 @@ class AdapterHub:
 
     def add_routes(self, app: web.Application, auth=None) -> None:  # type: ignore[no-untyped-def]
         async def upload(request: web.Request) -> web.Response:
-            if auth:
-                await auth(request)
+            info = await auth(request) if auth else None
             drafter = request.query.get("drafter", "")
             client = request.query.get("client", "")
+            if info is not None and info.name != "anonymous":
+                # `min_clients` must count real clients, so one key is one client
+                client = f"key:{info.name}"
             if not drafter or not client:
                 raise web.HTTPBadRequest(text="drafter and client are required")
             data = await request.content.read(self.max_bytes + 1)

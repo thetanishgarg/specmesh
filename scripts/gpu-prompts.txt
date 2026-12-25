@@ -1,0 +1,20 @@
+Explain how speculative decoding speeds up language model inference.
+Write a Python function that checks whether a string is a palindrome.
+Summarize the causes of the French Revolution in five sentences.
+Translate into French: The meeting has been moved to Thursday afternoon.
+What is the derivative of x^3 * sin(x)? Show the steps.
+Write a haiku about a train leaving a station at night.
+List the planets of the solar system with one fact about each.
+Write a SQL query that returns the ten customers with the highest total order value.
+Explain the difference between TCP and UDP to a new engineer.
+A shop sells pens at 12 rupees each and gives one free for every five bought. How much do 18 pens cost?
+Write a short, polite email declining a meeting invitation.
+Describe how a hash map handles collisions.
+Write a JavaScript function that debounces another function.
+What are the main differences between mitosis and meiosis?
+Give three arguments for and three against remote work.
+Write a bash one-liner that counts lines in all .py files under the current folder.
+Explain what a Kalman filter does, without equations.
+Write the opening paragraph of a mystery story set in a library.
+Explain Big-O notation with two examples.
+Convert this JSON to YAML: {"name": "specmesh", "ports": [8642, 8640], "auth": true}

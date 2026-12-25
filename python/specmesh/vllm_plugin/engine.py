@@ -20,14 +20,15 @@ import asyncio
 import contextlib
 import logging
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
 from ..algorithms.policy import PolicyController
 from ..protocol import DraftTreeMsg, FinishReason, PolicyMsg, VerdictMsg
 from ..sampling import SamplingParams
-from ..server.engine import EngineError, Sender
+from ..server.engine import EngineError, Overloaded, Sender, check_open, check_tree
 from ..server.metrics import Metrics
 from ..tokenizers import Tokenizer
 from ..tree import DraftTree
@@ -56,6 +57,7 @@ def to_vllm_params(sp: SamplingParams, stop_ids: list[int]) -> Any:
         max_tokens=sp.max_tokens,
         seed=sp.seed,
         stop_token_ids=stop_ids,
+        stop=list(sp.stop) or None,
     )
 
 
@@ -72,6 +74,7 @@ class VSession:
     pending_base: int = -1
     task: asyncio.Task | None = None
     finished: bool = False
+    reason: FinishReason = FinishReason.ERROR
     started: float = field(default_factory=time.monotonic)
 
 
@@ -87,6 +90,9 @@ class VLLMEngine:
         num_speculative_tokens: int = 8,
         params_factory: Any = None,
         metrics: Metrics | None = None,
+        max_context: int = 32768,
+        max_sessions: int = 4096,
+        capacity: int = 256,
     ) -> None:
         self.llm = llm
         self.tokenizer = tokenizer
@@ -98,9 +104,13 @@ class VLLMEngine:
         self.params_factory = params_factory or to_vllm_params
         self.metrics = metrics or Metrics()
         self.policy = PolicyController()
+        self.max_context = max_context
+        self.max_sessions = max_sessions
+        self.capacity = capacity  # sequences vLLM batches at once (max_num_seqs)
         self.max_inflight = 1  # vLLM schedules itself; conditional trees bring nothing here
         self.sessions: dict[tuple[str, int], VSession] = {}
         self._closing: set[asyncio.Task] = set()
+        self._closed: deque[tuple[str, int]] = deque(maxlen=1024)
 
     async def start(self) -> None:
         return None
@@ -108,13 +118,27 @@ class VLLMEngine:
     async def stop(self) -> None:
         for s in list(self.sessions.values()):
             await self._cancel(s)
+        shutdown = getattr(self.llm, "shutdown", None)
+        if shutdown is not None:
+            with contextlib.suppress(Exception):
+                shutdown()
+
+    @property
+    def healthy(self) -> bool:
+        return not getattr(self.llm, "errored", False)
+
+    def _update_load(self) -> None:
+        # vLLM schedules its own steps, so load is the share of its batch slots in use
+        live = sum(not s.finished for s in self.sessions.values())
+        self.policy.load_level = min(1.0, live / max(self.capacity, 1))
+        self.policy._last_step = time.monotonic()
 
     def policy_for(self, s: Any = None) -> PolicyMsg:
         return PolicyMsg(
             max_nodes=self.k,
             max_depth=self.k,
             max_inflight=1,
-            load_level=0,
+            load_level=round(255 * self.policy.current_load()),
             allow_conditional=False,
             verify_us_base=10_000,
             verify_us_per_node=50,
@@ -129,17 +153,28 @@ class VLLMEngine:
         out: Sender,
         *,
         want_soft_labels: bool = False,
+        resumed: int = 0,
     ) -> VSession:
         key = (conn_id, request_id)
         if key in self.sessions:
             raise EngineError(f"request {request_id} already open on this connection")
-        if not prompt:
-            raise EngineError("empty prompt")
+        check_open(
+            prompt,
+            params,
+            resumed,
+            vocab_size=self.backend.vocab_size,
+            max_context=self.max_context,
+        )
+        if len(self.sessions) >= self.max_sessions:
+            raise Overloaded("server is at its session limit")
+        if resumed:
+            params = replace(params, max_tokens=params.max_tokens - resumed)
         s = VSession(conn_id, request_id, list(prompt), out, key=f"specmesh-{conn_id}-{request_id}")
         stop_ids = sorted(set(params.stop_token_ids) | set(self.tokenizer.eos_token_ids))
         vparams = self.params_factory(params, stop_ids)
         self.sessions[key] = s
         self.metrics.sessions_opened += 1
+        self._update_load()
         s.task = asyncio.create_task(self._run(s, vparams))
         return s
 
@@ -193,13 +228,15 @@ class VLLMEngine:
                     )
                 )
                 if finished:
-                    s.finished = True
+                    s.finished, s.reason = True, reason
                     self.metrics.sessions_finished += 1
                     break
         except asyncio.CancelledError:
             raise
-        except Exception as e:  # pragma: no cover - surfaced to the client as an error verdict
+        except Exception:  # surfaced to the client as an error verdict
             log.exception("vLLM generation failed")
+            s.finished = True
+            self.metrics.step_errors += 1
             s.out(
                 VerdictMsg(
                     s.request_id,
@@ -209,14 +246,17 @@ class VLLMEngine:
                     finish_reason=FinishReason.ERROR,
                 )
             )
-            raise EngineError(str(e)) from e
         finally:
             self.board.clear(s.key)
+            self._update_load()
 
     def submit(self, conn_id: str, msg: DraftTreeMsg) -> None:
         s = self.sessions.get((conn_id, msg.request_id))
         if s is None:
+            if (conn_id, msg.request_id) in self._closed:
+                return  # crossed the client's CLOSE_GEN on the wire
             raise EngineError(f"unknown request {msg.request_id}")
+        check_tree(msg.tree, self.backend.vocab_size)
         self.metrics.trees_received += 1
         if s.finished:
             s.out(
@@ -226,6 +266,7 @@ class VLLMEngine:
                     len(s.prompt) + len(s.tokens),
                     stale=True,
                     finished=True,
+                    finish_reason=s.reason,
                 )
             )
             return
@@ -258,6 +299,8 @@ class VLLMEngine:
     def close(self, conn_id: str, request_id: int) -> None:
         s = self.sessions.pop((conn_id, request_id), None)
         if s is not None:
+            self._closed.append((conn_id, request_id))
+            self._update_load()
             task = asyncio.ensure_future(self._cancel(s))
             self._closing.add(task)
             task.add_done_callback(self._closing.discard)
@@ -274,25 +317,33 @@ def build_vllm_engine(
     num_speculative_tokens: int = 8,
     board_name: str | None = None,
     engine_kwargs: dict[str, Any] | None = None,
+    max_context: int | None = None,
 ) -> VLLMEngine:
     """Create the draft board, start vLLM with the ``specmesh`` speculator, wrap it."""
     import os
 
     from . import BOARD_NAME_ENV, DEFAULT_BOARD, register
 
-    name = board_name or os.environ.get(BOARD_NAME_ENV, DEFAULT_BOARD)
+    # one board per server process: a fixed name would let two servers on one host (one per
+    # GPU, say) delete each other's
+    name = board_name or os.environ.get(BOARD_NAME_ENV) or f"{DEFAULT_BOARD}-{os.getpid()}"
     os.environ[BOARD_NAME_ENV] = name  # inherited by vLLM worker processes
     board = DraftBoard(name, create=True)
     register()
     from vllm import AsyncEngineArgs
     from vllm.v1.engine.async_llm import AsyncLLM
+    from vllm.v1.worker.gpu.spec_decode.speculator_config import registered_speculative_methods
 
+    if "specmesh" not in registered_speculative_methods():
+        raise RuntimeError("could not register the specmesh speculator with this vLLM version")
     args = AsyncEngineArgs(
         model=model,
         speculative_config={"method": "specmesh", "num_speculative_tokens": num_speculative_tokens},
         **(engine_kwargs or {}),
     )
     llm = AsyncLLM.from_engine_args(args)
+    model_len = int(getattr(llm.model_config, "max_model_len", 0) or 32768)
+    sched = getattr(getattr(llm, "vllm_config", None), "scheduler_config", None)
     vocab = int(getattr(llm.model_config, "get_vocab_size", lambda: tokenizer.vocab_size)())
     return VLLMEngine(
         llm,
@@ -301,4 +352,6 @@ def build_vllm_engine(
         vocab_size=vocab,
         board=board,
         num_speculative_tokens=num_speculative_tokens,
+        max_context=min(model_len, max_context or model_len),
+        capacity=int(getattr(sched, "max_num_seqs", 0) or 256),
     )

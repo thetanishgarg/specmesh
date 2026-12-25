@@ -3,9 +3,8 @@
 Mirrors :class:`~specmesh.drafters.hf.HFDrafter`: one prompt cache, reusing the longest
 common prefix between calls and trimming the cache when the tree builder jumps branches.
 
-Status: written against the ``mlx_lm`` cache API (``make_prompt_cache`` /
-``trim_prompt_cache``); not exercised in CI, which has no Apple hardware. Run
-``tests/test_mlx_drafter.py`` on a Mac to check it.
+Status: logits checked against Transformers with MLX's CPU build on Linux (mlx-lm 0.32); not
+yet run on Apple hardware. Run ``tests/test_device_drafters.py`` on a Mac to check it.
 """
 
 from __future__ import annotations

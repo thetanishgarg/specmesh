@@ -55,17 +55,21 @@ Receivers must ignore unknown keys.
 
 **HELLO** — first frame of every session.
 `{"protocol": 1, "client": str, "client_version": str, "api_key": str, "session"?: str}`.
-`session` is an optional stable key a gateway uses for sticky routing on reconnect.
+`session` is an optional stable key a gateway uses to send a client to the same server again.
 
 **WELCOME** — `{"session": str, "protocol": 1, "server_version": str, "model": str,
-"tokenizer": str, "vocab_size": int, "eos_token_ids": [int]}`. `tokenizer` is a fingerprint;
+"tokenizer": str, "vocab_size": int, "eos_token_ids": [int], "features"?: [str]}`. `tokenizer` is a fingerprint;
 a client whose tokenizer fingerprint differs must not draft (its token ids would mean
-different text).
+different text). `features` lists optional abilities; `"resume"` means `resume_from` works.
 
 **OPEN_GEN** — `{"request_id": int, "sampling": {...}, "prompt_tokens"?: [int],
-"messages"?: [{"role", "content"}], "prompt"?: str, "soft_labels"?: bool}`. Exactly one
+"messages"?: [{"role", "content"}], "prompt"?: str, "soft_labels"?: bool,
+"resume_from"?: int}`. Exactly one
 prompt form. `sampling` = `{"temperature", "top_k", "top_p", "seed", "max_tokens",
 "stop_token_ids", "stop"}`; `temperature = 0` means greedy.
+`resume_from = k` (with `prompt_tokens`, `k` below `max_tokens`) says that the last `k` prompt
+tokens are output this request already received on a connection that was lost: they count
+towards `max_tokens` and stop strings, and a seeded request continues its random stream.
 
 **PREFILLED** — `{"request_id", "prompt_tokens": [int], "base_len": int,
 "eos_token_ids": [int]}`. The server's tokenisation of the prompt; drafting starts from it.
@@ -74,7 +78,10 @@ prompt form. `sampling` = `{"temperature", "top_k", "top_p", "seed", "max_tokens
 are ignored.
 
 **ERROR** — `{"code": str, "message": str, "request_id"?: int}`. Codes: `bad_hello`,
-`unauthorized`, `protocol`, `open`, `request`, `unexpected`.
+`unauthorized`, `protocol`, `open`, `request`, `unexpected`, `overloaded` (a limit was
+reached: retry later), `unavailable` (a gateway found no server: treat it as a lost
+connection). An ERROR without `request_id` after WELCOME means that a frame was refused and
+will not be answered; a client must fail the generations it has in flight.
 
 ## 4. Sparse distributions
 
@@ -171,5 +178,7 @@ Greedy: accept the longest path whose tokens equal the target's arg max, then ap
 target's arg max after it. Sampled: multi-step speculative sampling over the tree, trying the
 draws of a group in a uniformly random order of the multiset, with the residual update
 `r ← max(0, r − q) / (1 − Σ min(r, q))` after each rejection and a final sample from the
-residual when all draws fail. Both preserve the target's output distribution exactly; see
+residual when all draws fail. This preserves the target's distribution exactly if rule §4
+holds for the client. A server that does not rely on that may instead sample each token from
+the target itself and follow the tree while it contains the sampled token. See
 `python/specmesh/verify.py` and its tests.

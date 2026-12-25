@@ -13,6 +13,7 @@ import contextlib
 import itertools
 import logging
 import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,9 +21,11 @@ from typing import Any
 import aiohttp
 
 from .._version import __version__
+from ..errors import ConnectionLost, GenerationRejected, ServerError
 from ..protocol import (
     Control,
     DraftTreeMsg,
+    FinishReason,
     FrameType,
     HeartbeatMsg,
     Message,
@@ -37,9 +40,7 @@ from ..sampling import SamplingParams
 
 log = logging.getLogger("specmesh.client")
 
-
-class ServerError(Exception):
-    pass
+__all__ = ["Connection", "ConnectionLost", "GenerationRejected", "ServerError", "WSConnection"]
 
 
 @dataclass
@@ -67,8 +68,17 @@ class Connection(ABC):
         self.rtt = 0.0
         self._ids = itertools.count(1)
         self._queues: dict[int, asyncio.Queue[VerdictMsg]] = {}
+        self._errors: dict[int, str] = {}
         self.bytes_out = 0
         self.bytes_in = 0
+
+    async def ensure_connected(self) -> None:
+        """Make the connection usable again after :class:`ConnectionLost`, if it can be."""
+        raise ConnectionLost("this connection cannot reconnect")
+
+    def error_for(self, request_id: int) -> str:
+        """The message the server sent when it failed ``request_id``, if any."""
+        return self._errors.pop(request_id, "")
 
     def _on_policy(self, msg: PolicyMsg) -> None:
         self.policy = msg
@@ -82,6 +92,7 @@ class Connection(ABC):
         prompt: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         want_soft_labels: bool = False,
+        resume_from: int = 0,
     ) -> Opened: ...
 
     @abstractmethod
@@ -97,9 +108,15 @@ class Connection(ABC):
 # ============================================================================ WebSocket
 class WSConnection(Connection):
     def __init__(
-        self, url: str, *, api_key: str | None = None, client_name: str = "specmesh-py"
+        self,
+        url: str,
+        *,
+        api_key: str | None = None,
+        client_name: str = "specmesh-py",
+        open_timeout: float = 120.0,
     ) -> None:
         super().__init__()
+        self.open_timeout = open_timeout
         self.url = url.rstrip("/")
         if not self.url.endswith("/smp"):
             self.url += "/smp"
@@ -107,6 +124,9 @@ class WSConnection(Connection):
             self.url = "ws" + self.url[4:]
         self.api_key = api_key
         self.client_name = client_name
+        # sent in HELLO so that a gateway routes reconnects to the same server
+        self.session_key = uuid.uuid4().hex
+        self._connect_lock = asyncio.Lock()
         self._session: aiohttp.ClientSession | None = None
         self._ws: Any = None
         self._reader: asyncio.Task | None = None
@@ -117,6 +137,30 @@ class WSConnection(Connection):
         self.closed = asyncio.Event()
 
     async def connect(self, timeout: float = 15.0) -> WSConnection:
+        """Connect and say HELLO. Raises :class:`ServerError` when that fails."""
+        try:
+            await asyncio.wait_for(self._connect(), timeout)
+        except asyncio.TimeoutError as e:
+            await self.close()
+            raise ConnectionLost(f"no answer from {self.url} within {timeout:.0f} s") from e
+        except (aiohttp.ClientError, OSError) as e:
+            await self.close()
+            raise ConnectionLost(f"cannot connect to {self.url}: {e}") from e
+        except BaseException:
+            await self.close()
+            raise
+        return self
+
+    async def ensure_connected(self) -> None:
+        async with self._connect_lock:  # many generations may notice the loss together
+            if self._ws is not None and not self._ws.closed and not self.closed.is_set():
+                return
+            await self.close()
+            self.closed = asyncio.Event()
+            self.rtt = 0.0
+            await self.connect()
+
+    async def _connect(self) -> None:
         self._session = aiohttp.ClientSession()
         self._ws = await self._session.ws_connect(self.url, max_msg_size=4 << 20, heartbeat=30)
         loop = asyncio.get_running_loop()
@@ -129,9 +173,10 @@ class WSConnection(Connection):
                 client=self.client_name,
                 client_version=__version__,
                 api_key=self.api_key or "",
+                session=self.session_key,
             )
         )
-        body = await asyncio.wait_for(self._welcome, timeout)
+        body = await self._welcome
         self.info = ServerInfo(
             model=body.get("model", ""),
             tokenizer=body.get("tokenizer", ""),
@@ -141,15 +186,17 @@ class WSConnection(Connection):
             extra=body,
         )
         self._pinger = asyncio.create_task(self._ping_loop())
-        return self
 
     async def _send(self, msg: Message) -> None:
         if self._ws is None or self._ws.closed:
-            raise ServerError("connection is closed")
+            raise ConnectionLost("connection is closed")
         data = encode(msg)
         self.bytes_out += len(data)
-        async with self._send_lock:
-            await self._ws.send_bytes(data)
+        try:
+            async with self._send_lock:
+                await self._ws.send_bytes(data)
+        except (aiohttp.ClientError, OSError) as e:
+            raise ConnectionLost(f"connection lost: {e}") from e
 
     async def _ping_loop(self) -> None:
         with contextlib.suppress(asyncio.CancelledError, ServerError, ConnectionError):
@@ -177,12 +224,13 @@ class WSConnection(Connection):
                     break
         finally:
             self.closed.set()
-            err = ServerError("connection closed")
+            err = ConnectionLost("connection closed by the server")
             if self._welcome is not None and not self._welcome.done():
                 self._welcome.set_exception(err)
             for f in self._pending_open.values():
                 if not f.done():
                     f.set_exception(err)
+            self._pending_open.clear()
             for q in self._queues.values():
                 q.put_nowait(VerdictMsg(0, 0, 0, stale=True, finished=True))
 
@@ -207,7 +255,14 @@ class WSConnection(Connection):
                     f.set_result(body)
             elif msg.type == FrameType.ERROR:
                 rid = body.get("request_id")
-                err = ServerError(body.get("message", "server error"))
+                text = str(body.get("message", "server error"))
+                code = str(body.get("code", ""))
+                # a gateway without a live server: the same as a lost connection, so retry
+                err: ServerError = (
+                    ConnectionLost(text)
+                    if code == "unavailable"
+                    else GenerationRejected(text, code)
+                )
                 if rid is not None and int(rid) in self._pending_open:
                     f = self._pending_open.pop(int(rid))
                     if not f.done():
@@ -216,10 +271,21 @@ class WSConnection(Connection):
                     self._welcome.set_exception(err)
                 else:
                     log.warning("server error: %s", body)
-                    if rid is not None and int(rid) in self._queues:
-                        self._queues[int(rid)].put_nowait(
-                            VerdictMsg(int(rid), 0, 0, stale=True, finished=True)
-                        )
+                    # without an id, the server refused a frame of ours whose answer will
+                    # never come: whatever is in flight cannot be trusted to finish
+                    for r in list(self._queues) if rid is None else [int(rid)]:
+                        self._fail_generation(r, text, err)
+
+    def _fail_generation(self, rid: int, text: str, err: ServerError) -> None:
+        f = self._pending_open.pop(rid, None)
+        if f is not None and not f.done():
+            f.set_exception(err)
+        q = self._queues.get(rid)
+        if q is not None:
+            self._errors[rid] = text
+            q.put_nowait(
+                VerdictMsg(rid, 0, 0, stale=True, finished=True, finish_reason=FinishReason.ERROR)
+            )
 
     async def open_generation(
         self,
@@ -229,7 +295,10 @@ class WSConnection(Connection):
         prompt: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         want_soft_labels: bool = False,
+        resume_from: int = 0,
     ) -> Opened:
+        if prompt_tokens is None and messages is None and prompt is None:
+            raise ValueError("need prompt_tokens, prompt or messages")
         rid = next(self._ids)
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
@@ -245,15 +314,20 @@ class WSConnection(Connection):
             body["prompt_tokens"] = prompt_tokens
         elif messages is not None:
             body["messages"] = messages
-        elif prompt is not None:
-            body["prompt"] = prompt
         else:
-            raise ValueError("need prompt_tokens, prompt or messages")
-        await self._send(Control(FrameType.OPEN_GEN, body))
+            body["prompt"] = prompt
+        if resume_from:
+            if "resume" not in (self.info.extra.get("features") or ()):
+                raise ServerError("the connection was lost and this server cannot resume")
+            body["resume_from"] = resume_from
         try:
-            res = await asyncio.wait_for(fut, 60)
-        except BaseException:
-            self._queues.pop(rid, None)
+            await self._send(Control(FrameType.OPEN_GEN, body))
+            res = await asyncio.wait_for(fut, self.open_timeout)
+        except BaseException as e:
+            self._pending_open.pop(rid, None)
+            await self.close_generation(rid)  # the server may still be prefilling it
+            if isinstance(e, asyncio.TimeoutError):
+                raise ServerError(f"no prefill within {self.open_timeout:.0f} s") from e
             raise
         return Opened(rid, list(res["prompt_tokens"]), tuple(res.get("eos_token_ids", ())), q)
 
@@ -262,6 +336,7 @@ class WSConnection(Connection):
 
     async def close_generation(self, request_id: int) -> None:
         self._queues.pop(request_id, None)
+        self._errors.pop(request_id, None)
         with contextlib.suppress(ServerError, ConnectionError):
             await self._send(control(FrameType.CLOSE_GEN, request_id=request_id))
 
@@ -269,6 +344,10 @@ class WSConnection(Connection):
         for t in (self._pinger, self._reader):
             if t is not None:
                 t.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await t
+        self._pinger = self._reader = None
+        self.closed.set()
         if self._ws is not None:
             await self._ws.close()
         if self._session is not None:
@@ -312,6 +391,7 @@ class LoopbackConnection(Connection):
         prompt: str | None = None,
         messages: list[dict[str, Any]] | None = None,
         want_soft_labels: bool = False,
+        resume_from: int = 0,
     ) -> Opened:
         tok = self.engine.tokenizer
         if prompt_tokens is None:
@@ -324,18 +404,30 @@ class LoopbackConnection(Connection):
         rid = next(self._ids)
         q: asyncio.Queue[VerdictMsg] = asyncio.Queue()
         self._queues[rid] = q
-        await self.engine.open(
-            self.conn_id,
-            rid,
-            list(prompt_tokens),
-            params,
-            self._deliver,
-            want_soft_labels=want_soft_labels,
-        )
+        try:
+            await self.engine.open(
+                self.conn_id,
+                rid,
+                list(prompt_tokens),
+                params,
+                self._deliver,
+                want_soft_labels=want_soft_labels,
+                resumed=resume_from,
+            )
+        except BaseException as e:
+            self._queues.pop(rid, None)
+            if isinstance(e, asyncio.CancelledError):
+                self.engine.close(self.conn_id, rid)
+            if hasattr(e, "code") and isinstance(e.code, str):
+                raise GenerationRejected(str(e), e.code) from e
+            raise
         return Opened(rid, list(prompt_tokens), tuple(tok.eos_token_ids), q)
 
     async def send_tree(self, msg: DraftTreeMsg) -> None:
-        self.engine.submit(self.conn_id, msg)
+        try:
+            self.engine.submit(self.conn_id, msg)
+        except Exception as e:
+            raise GenerationRejected(str(e), getattr(e, "code", "request")) from e
 
     async def close_generation(self, request_id: int) -> None:
         self._queues.pop(request_id, None)

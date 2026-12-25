@@ -232,6 +232,25 @@ async def test_auth_required(tmp_path) -> None:
         await server.close()
 
 
+@pytest.mark.parametrize("public", [False, True])
+async def test_operator_pages_need_a_key_with_auth(tmp_path, public: bool) -> None:
+    server = await start(tmp_path, require_auth=True, public_metrics=public)
+    try:
+        key = KeyStore(str(tmp_path / "keys.db")).create("ops", rpm=1000)
+        async with aiohttp.ClientSession() as s:
+            for path in ("/metrics", "/api/stats", "/dashboard"):
+                r = await s.get(server.make_url(path))
+                assert r.status == (200 if public else 401), path
+                r = await s.get(server.make_url(path), headers={"Authorization": f"Bearer {key}"})
+                assert r.status == 200, path
+                r = await s.get(server.make_url(path), params={"api_key": key})
+                assert r.status == 200, path
+            r = await s.get(server.make_url("/healthz"))
+            assert r.status == 200
+    finally:
+        await server.close()
+
+
 async def test_openai_api_chat_and_completions(tmp_path) -> None:
     server = await start(tmp_path)
     tok = ToyTokenizer(SPEC.vocab_size)

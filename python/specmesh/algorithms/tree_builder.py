@@ -112,12 +112,15 @@ class TreeBuilder:
         self,
         calibrator: OnlineLogisticCalibrator | None = None,
         limits: BuildLimits | None = None,
+        seed: int | None = None,
     ) -> None:
         self.calib = calibrator or OnlineLogisticCalibrator()
         self.calibrators: dict[int, OnlineLogisticCalibrator] = {}
         self.limits = limits or BuildLimits()
         self._counter = itertools.count()
+        self._rng = np.random.default_rng(seed)
         self._cal = self.calib
+        self.vocab_size = 0  # the target's vocabulary; 0 = unknown
 
     def calib_for(self, drafter: Drafter) -> OnlineLogisticCalibrator:
         """One calibrator per drafter: their confidence scales mean different things."""
@@ -163,9 +166,17 @@ class TreeBuilder:
 
     def _dist(self, drafter: Drafter, ctx: list[int], params: SamplingParams) -> SparseDist | None:
         try:
-            return drafter.dist(ctx, params)
+            q = drafter.dist(ctx, params)
         except LookupError:
             return None
+        if self.vocab_size and max(q.tokens) >= self.vocab_size:
+            # a drafter with a padded or larger vocabulary: condition on tokens the target has.
+            # This happens before any draw, so it is still the distribution drafts come from.
+            keep = [i for i, t in enumerate(q.tokens) if t < self.vocab_size]
+            if not keep:
+                return None
+            q = SparseDist(tuple(q.tokens[i] for i in keep), tuple(q.weights[i] for i in keep))
+        return q
 
     def _build_greedy(self, ctx, drafter, params, lam, belief, cost, lim, t0) -> BuiltTree:
         out = BuiltTree(DraftTree())
@@ -179,7 +190,8 @@ class TreeBuilder:
         add_bar = lam * cost.t_vnode
         expand_bar = lam * (cost.t_eval + cost.t_vnode)
         while heap and len(tree) < lim.max_nodes:
-            if time.perf_counter() - t0 > lim.time_budget:
+            # the first draft is already paid for: a slow device must not throw it away
+            if len(tree) and time.perf_counter() - t0 > lim.time_budget:
                 break
             negv, _, parent, tok, est, feat = heapq.heappop(heap)
             value = -negv
@@ -189,6 +201,8 @@ class TreeBuilder:
             out.feats.append(feat)
             depth = tree.nodes[i].depth
             if depth >= lim.max_depth or value * self._cal.clip_hi < expand_bar:
+                continue
+            if time.perf_counter() - t0 > lim.time_budget:
                 continue
             q_i = self._dist(drafter, ctx + tree.path_tokens(i), params)
             if q_i is None:
@@ -209,7 +223,7 @@ class TreeBuilder:
     def _build_sampled(self, ctx, drafter, params, lam, belief, cost, lim, t0) -> BuiltTree:
         out = BuiltTree(DraftTree())
         tree = out.tree
-        rng = np.random.default_rng()
+        rng = self._rng
         m = max(1, lim.draws)
         # heap of nodes to expand: (-path_value, counter, node)
         heap: list = [(-1.0, next(self._counter), -1)]

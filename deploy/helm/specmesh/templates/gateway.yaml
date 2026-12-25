@@ -19,7 +19,7 @@ spec:
           image: {{ .Values.gateway.image }}
           env:
             - name: SPECMESH_BACKENDS
-              value: {{ $backends := list }}{{ range $i, $e := until (int .Values.server.replicas) }}{{ $backends = append $backends (printf "ws://%s-server-%d.%s-server:%d/smp" $name $i $name (int $.Values.server.port)) }}{{ end }}{{ join "," $backends | quote }}
+              value: {{ $n := .Values.server.replicas }}{{ if .Values.autoscaling.enabled }}{{ $n = .Values.autoscaling.maxReplicas }}{{ end }}{{ $backends := list }}{{ range $i, $e := until (int $n) }}{{ $backends = append $backends (printf "ws://%s-server-%d.%s-server:%d/smp" $name $i $name (int $.Values.server.port)) }}{{ end }}{{ join "," $backends | quote }}
             - { name: SPECMESH_QUIC, value: "0.0.0.0:{{ .Values.gateway.quicPort }}" }
             - { name: SPECMESH_WS, value: "0.0.0.0:{{ .Values.gateway.wsPort }}" }
             - { name: SPECMESH_HEALTH, value: "0.0.0.0:{{ .Values.gateway.healthPort }}" }

@@ -14,6 +14,7 @@ class SpecMeshSpeculatorConfig(SpeculatorConfig):
     base_method = None
     speculator_class = "specmesh.vllm_plugin.speculator.RemoteDraftSpeculator"
     supported_options = frozenset({"speculator_options"})
+    prefer_dense_token_history = True  # propose() reads each request's recent tokens
 
     @classmethod
     def configure(cls, spec: SpeculativeConfig) -> None:

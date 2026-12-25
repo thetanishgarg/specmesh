@@ -26,12 +26,17 @@ class KeyStore:
         self.path = path
         self._lock = threading.Lock()
         self._db = sqlite3.connect(path, check_same_thread=False)
-        self._db.execute(
-            "CREATE TABLE IF NOT EXISTS api_keys ("
-            " hash TEXT PRIMARY KEY, name TEXT NOT NULL, rpm INTEGER NOT NULL,"
-            " created REAL NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)"
-        )
-        self._db.commit()
+        # a key database mounted read-only (a Kubernetes Secret) already has its table
+        have = self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='api_keys'"
+        ).fetchone()
+        if not have:
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS api_keys ("
+                " hash TEXT PRIMARY KEY, name TEXT NOT NULL, rpm INTEGER NOT NULL,"
+                " created REAL NOT NULL, revoked INTEGER NOT NULL DEFAULT 0)"
+            )
+            self._db.commit()
         self._buckets: dict[str, tuple[float, float]] = {}
 
     @staticmethod
@@ -39,6 +44,8 @@ class KeyStore:
         return hashlib.sha256(key.encode()).hexdigest()
 
     def create(self, name: str, rpm: int = 600) -> str:
+        if rpm < 1:
+            raise ValueError("rpm must be at least 1")
         key = "sm-" + secrets.token_urlsafe(32)
         with self._lock:
             self._db.execute(

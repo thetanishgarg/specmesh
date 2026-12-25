@@ -2,11 +2,14 @@
 services:
   server:
     build: { context: ../.., dockerfile: deploy/docker/Dockerfile.server-vllm }
-    command: ["--model", "${SPECMESH_MODEL:-Qwen/Qwen3-8B}", "--spec-tokens", "8"]
+    command: --model ${SPECMESH_MODEL:-Qwen/Qwen3-8B} --spec-tokens 8 ${SPECMESH_EXTRA_ARGS:-}
     environment:
       HF_TOKEN: ${HF_TOKEN:-}
+    volumes: ["hf-cache:/root/.cache/huggingface"]
     ipc: host
     deploy:
       resources:
         reservations:
           devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+volumes:
+  hf-cache: {}

@@ -2,7 +2,7 @@
 server:
   image: ghcr.io/thetanishgarg/specmesh-server-vllm:1.0.0
   replicas: 1
-  backend: vllm            # vllm | hf | toy
+  backend: vllm            # vllm | hf | demo | toy (hf, demo and toy: use the specmesh-server image)
   model: Qwen/Qwen3-8B
   specTokens: 8
   extraArgs: []
@@ -14,7 +14,9 @@ server:
   hfTokenSecret: ""        # name of a Secret with key HF_TOKEN, for gated models
   auth:
     enabled: false
-    keysSecret: ""         # Secret with key specmesh.db (SQLite key store)
+    # Secret with key specmesh.db: create the keys with `specmesh keys create NAME --keys-db
+    # specmesh.db`, then `kubectl create secret generic NAME --from-file=specmesh.db`
+    keysSecret: ""
   nodeSelector: {}
   tolerations: []
 
@@ -32,13 +34,16 @@ gateway:
   resources:
     requests: { cpu: 500m, memory: 256Mi }
 
-# -- Autoscaling servers on the policy load signal (requires KEDA)
+# -- Autoscaling servers on the policy load signal (requires KEDA). `server.replicas` is ignored;
+# the gateway knows all `maxReplicas` addresses and skips the ones that are not running.
 autoscaling:
   enabled: false
   minReplicas: 1
   maxReplicas: 8
   prometheusAddress: http://prometheus-server.monitoring.svc
-  targetLoad: "0.8"
+  targetLoad: "0.8"        # per server, 0 to 1
+  query: ""                # PromQL giving the *sum* of the servers' load; set it if one
+                           # Prometheus scrapes several SpecMesh releases
 
 # -- Prometheus Operator ServiceMonitor
 serviceMonitor:

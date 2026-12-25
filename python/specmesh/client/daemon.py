@@ -17,6 +17,7 @@ from typing import Any
 from aiohttp import web
 
 from ..drafters.base import Drafter
+from ..errors import ServerError
 from ..server.openai_api import GenHandle, GenRequest, add_openai_routes, generation_handle
 from ..tokenizers import Tokenizer
 from .connection import WSConnection
@@ -25,8 +26,8 @@ from .generation import DraftSession, Generation
 log = logging.getLogger("specmesh.daemon")
 
 
-class TokenizerMismatch(RuntimeError):
-    pass
+class TokenizerMismatch(ServerError):
+    """Drafts in another vocabulary would never be accepted."""
 
 
 @dataclass
@@ -54,23 +55,19 @@ class Daemon:
 
     async def connection(self) -> WSConnection:
         async with self._lock:
-            if self.conn is None or self.conn.closed.is_set():
-                if self.conn is not None:
-                    with contextlib.suppress(Exception):
-                        await self.conn.close()
-                conn = WSConnection(
+            if self.conn is None:
+                self.conn = WSConnection(
                     self.cfg.server, api_key=self.cfg.api_key, client_name="specmesh-daemon"
                 )
-                await conn.connect()
-                if conn.info.tokenizer and conn.info.tokenizer != self.tokenizer.fingerprint:
-                    await conn.close()
-                    raise TokenizerMismatch(
-                        f"server tokenizer {conn.info.tokenizer} != local "
-                        f"{self.tokenizer.fingerprint}; "
-                        "use the target model's tokenizer on this device"
-                    )
-                self.conn = conn
-                log.info("connected to %s (model %s)", self.cfg.server, conn.info.model)
+            if self.conn.closed.is_set() or not self.conn.info.model:
+                await self.conn.ensure_connected()
+                log.info("connected to %s (model %s)", self.cfg.server, self.conn.info.model)
+            theirs, ours = self.conn.info.tokenizer, self.tokenizer.fingerprint
+            if theirs and theirs != ours:
+                raise TokenizerMismatch(
+                    f"server tokenizer {theirs} != local {ours}; "
+                    "use the target model's tokenizer on this device"
+                )
             return self.conn
 
     async def generate(self, req: GenRequest) -> GenHandle:
@@ -81,6 +78,7 @@ class Daemon:
             req.params,
             messages=req.messages,
             prompt=req.prompt,
+            prompt_tokens=req.prompt_tokens,
             json_keys=req.json_keys,
             want_soft_labels=self.learner is not None,
         )
@@ -90,28 +88,33 @@ class Daemon:
 
         async def stream():  # record training signal once the generation ends
             try:
-                async for toks in handle.stream:
-                    yield toks
+                async with contextlib.aclosing(handle.stream) as inner:  # type: ignore[type-var]
+                    async for toks in inner:
+                        yield toks
             finally:
                 self.learner.add_generation(gen.prompt_tokens, gen.output, gen.soft_labels)
 
-        return GenHandle(stream(), handle.prompt_len, handle.finish)
+        return GenHandle(stream(), handle.prompt_len, handle.finish, handle.error)
 
     async def _learn_loop(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(self.cfg.learn_interval_s)
             if self.learner is not None and self.learner.ready():
-                promoted = await loop.run_in_executor(
-                    self.ds.pool, self.learner.train_and_maybe_promote
-                )
+                try:
+                    promoted = await loop.run_in_executor(
+                        self.ds.pool, self.learner.train_and_maybe_promote
+                    )
+                except Exception:
+                    log.exception("drafter learning failed; learning is off")
+                    return
                 log.info(
                     "drafter learning round: %s",
                     "promoted" if promoted else "kept previous adapter",
                 )
 
     def app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(client_max_size=8 << 20)
         add_openai_routes(
             app, generate=self.generate, tokenizer=self.tokenizer, model_name="specmesh"
         )

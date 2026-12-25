@@ -1,7 +1,7 @@
 # Quickstart
 
-Five minutes from `pip install` to an accelerated chat. Every path keeps output identical to
-the target model alone: the server verifies every drafted token.
+Five minutes from `pip install` to an accelerated chat. Every path gives the output of the
+target model alone: the server verifies every drafted token.
 
 ## 1. Try it without a GPU
 
@@ -35,12 +35,18 @@ pip install "specmesh[vllm]"
 specmesh serve --backend vllm --model Qwen/Qwen3-8B --spec-tokens 8
 ```
 
-Without vLLM (any machine; CPU, CUDA or Apple MPS via Transformers, one request at a time):
+Without vLLM (any machine; CPU, CUDA or Apple MPS via Transformers). This backend runs requests
+one after another, so it suits a single user or a test, not production load:
 
 ```bash
 pip install "specmesh[server]"
+# refuses to start with a model that cannot do tree verification (sliding-window or
+# state-space caches), instead of giving wrong text
 specmesh serve --backend hf --model Qwen/Qwen2.5-1.5B-Instruct
 ```
+
+The vLLM backend is written for vLLM 0.36 and has not been run on a GPU yet. Extra vLLM engine
+arguments go in `--engine-args '{"tensor_parallel_size": 2}'`.
 
 The server exposes:
 
@@ -68,6 +74,8 @@ specmesh connect ws://gpu-host:8642 --drafter hf:Qwen/Qwen2.5-0.5B-Instruct --to
 specmesh connect ws://gpu-host:8642 --drafter gguf:qwen2.5-0.5b-q8_0.gguf --tokenizer Qwen/Qwen3-8B
 ```
 
+If the server uses `--auth`, set `SPECMESH_API_KEY` for the device (or pass `--api-key`).
+
 `specmesh connect` serves an OpenAI-compatible endpoint on `http://localhost:8643/v1`.
 Point any OpenAI client at it — that's the one-line change:
 
@@ -82,19 +90,31 @@ print(client.chat.completions.create(model="specmesh", messages=[{"role": "user"
 ## 4. In the browser
 
 ```ts
-import { SpecMeshClient, LookupDrafter, TransformersDrafter } from "@specmesh/web";
+import { SpecMeshClient, LookupDrafter, TransformersDrafter, type Drafter } from "@specmesh/web";
 
 const client = await SpecMeshClient.connect("wss://gpu.example.com");
-const drafter = TransformersDrafter.webgpuAvailable()
-  ? new TransformersDrafter("onnx-community/Qwen2.5-0.5B-Instruct")
-  : new LookupDrafter();
-await (drafter as any).load?.();
+let drafter: Drafter = new LookupDrafter(); // no download
+if (TransformersDrafter.webgpuAvailable()) {
+  const neural = new TransformersDrafter("onnx-community/Qwen2.5-0.5B-Instruct");
+  await neural.load();
+  drafter = neural;
+}
 for await (const tokens of client.generate({ messages, params: { temperature: 0, maxTokens: 256 }, drafter })) {
   // token ids, verified by the server
 }
+// throws SpecMeshError if the server refuses the request or the connection drops
 ```
 
 The live demo page is in `web/apps/demo` (`npm run build`, then serve `web/apps/demo/dist`).
+
+### What the OpenAI-compatible API supports
+
+Chat and text completions, streaming, `temperature`, `top_p`, `top_k`, `seed`, `stop`,
+`max_tokens`, `stream_options.include_usage`, and text content parts. Anything that would
+change the answer but is not implemented (`tools`, `n > 1`, `logprobs`, penalties,
+`logit_bias`, images, `response_format: json_object`) is refused with a 400 rather than ignored.
+A `response_format: json_schema` without `"strict": true` is accepted, but it only helps drafting:
+it does **not** force valid JSON.
 
 ## 5. Check your setup
 

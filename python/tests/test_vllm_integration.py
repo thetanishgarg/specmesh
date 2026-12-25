@@ -76,10 +76,11 @@ class FakeAsyncLLM:
     async def generate(self, prompt: dict, params, request_id: str):
         seq = list(prompt["prompt_token_ids"])
         out: list[int] = []
+        request_id = f"{request_id}-{uuid.uuid4().hex[:8]}"  # as vLLM's input processor does
         while True:
             await asyncio.sleep(0.003)  # one batched GPU step
             self.steps += 1
-            d = self.board.read(request_id)
+            d = self.board.read_vllm(request_id)
             drafts: list[int] = []
             if d is not None:
                 tail = seq[d.base_len :] if d.base_len <= len(seq) else []

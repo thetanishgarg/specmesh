@@ -7,8 +7,9 @@ usable draft get the last sampled token repeated, which vLLM verifies and reject
 other draft (the same fallback vLLM's own n-gram speculator uses), so correctness and
 latency never depend on a client.
 
-Status: targets vLLM's ``BaseSpeculator`` (V2 model runner, Dec 2026); requires a GPU run
-to validate. The draft board and continuation logic it relies on are unit-tested on CPU.
+Status: checked against the source of vLLM 0.36.0 (``BaseSpeculator``, V2 model runner, an
+interface vLLM calls experimental); requires a GPU run to validate.
+The draft board and continuation logic it relies on are unit-tested on CPU.
 """
 
 from __future__ import annotations
@@ -74,7 +75,7 @@ class RemoteDraftSpeculator(BaseSpeculator):
         host[:] = last[:, None]
         token_ids = self.req_states.all_token_ids.gpu
         for i, rid in enumerate(input_batch.req_ids[:n]):
-            d = self.board.read(rid)
+            d = self.board.read_vllm(rid)
             if d is None:
                 self.misses += 1
                 continue

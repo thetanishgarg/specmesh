@@ -1,10 +1,10 @@
 """Neural drafter on llama.cpp via ``llama-cpp-python`` (GGUF models; CPU, Metal, CUDA, Vulkan).
 
-Reuses the longest common prefix with the previous call by removing the tail of the KV
-cache (``kv_cache_seq_rm``) instead of re-evaluating the whole context.
+Reuses the longest common prefix with the previous call: ``Llama.eval`` drops everything in
+its KV cache after ``n_tokens``, so moving that mark back is enough to jump to another branch.
 
-Status: written against llama-cpp-python 0.3; not exercised in CI (the wheel builds
-llama.cpp from source). Run ``tests/test_llamacpp_drafter.py`` locally with a GGUF file.
+Status: logits checked against Transformers on CPU with a tiny Llama model (llama-cpp-python
+0.3.38). CI does not build llama.cpp; run ``tests/test_device_drafters.py`` with a GGUF file.
 """
 
 from __future__ import annotations
@@ -63,11 +63,11 @@ class LlamaCppDrafter(Drafter):
                 break
             common += 1
         common = min(common, len(ctx) - 1)
-        if self.llm.n_tokens > common:
-            self.llm._ctx.kv_cache_seq_rm(-1, common, -1)
-            self.llm.n_tokens = common
+        self.llm.n_tokens = min(self.llm.n_tokens, common)
         self.llm.eval(ctx[common:])
-        lg = np.array(self.llm.scores[self.llm.n_tokens - 1], dtype=np.float32)
+        # `Llama.scores` stays zero unless logits_all is set; ask the context for the last row
+        ptr = self.llm._ctx.get_logits_ith(-1)
+        lg = np.array(np.ctypeslib.as_array(ptr, shape=(self.llm.n_vocab(),)), dtype=np.float32)
         self._ctx = ctx
         self._last = lg
         return lg
