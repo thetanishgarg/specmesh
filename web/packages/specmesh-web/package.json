@@ -3,6 +3,14 @@
   "version": "1.0.0",
   "description": "SpecMesh browser client: draft tokens on the visitor's GPU, verified losslessly by your server.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thetanishgarg/specmesh.git",
+    "directory": "web/packages/specmesh-web"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -22,7 +30,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "blakejs": "^1.2.1"

@@ -30,31 +30,47 @@ export function useSpecMeshChat(url: string, opts: ChatOptions = {}) {
   const [stats, setStats] = useState<ClientStats | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const connect = useCallback(async () => {
+    const c = await SpecMeshClient.connect(url, { apiKey: opts.apiKey });
+    c.onClosed = () => {
+      if (clientRef.current === c) setConnected(false);
+    };
+    return c;
+  }, [url, opts.apiKey]);
+
+  const mounted = useRef(0);
   useEffect(() => {
-    let cancelled = false;
-    SpecMeshClient.connect(url, { apiKey: opts.apiKey })
+    const me = ++mounted.current;
+    connect()
       .then((c) => {
-        if (cancelled) return c.close();
+        if (me !== mounted.current) return c.close();
         clientRef.current = c;
         setConnected(true);
       })
-      .catch((e: Error) => setError(e.message));
+      .catch((e: Error) => me === mounted.current && setError(e.message));
     return () => {
-      cancelled = true;
-      clientRef.current?.close();
+      mounted.current++;
+      const c = clientRef.current;
       clientRef.current = null;
+      c?.close();
       setConnected(false);
     };
-  }, [url, opts.apiKey]);
+  }, [connect]);
 
   const send = useCallback(
     async (messages: { role: string; content: string }[]) => {
-      const c = clientRef.current;
-      if (!c) throw new Error("not connected");
       setBusy(true);
       setTokens([]);
       setError(null);
       try {
+        const me = mounted.current;
+        let c = clientRef.current;
+        if (!c || c.closed) {
+          c = await connect(); // the phone slept, or the server restarted
+          if (me !== mounted.current) return c.close();
+          clientRef.current = c;
+          setConnected(true);
+        }
         const params: SamplingParams = { temperature: 0.7, maxTokens: 512, ...opts.params };
         for await (const t of c.generate({ messages, params, drafter: opts.drafter ?? null })) {
           opts.onTokens?.(t);
@@ -67,7 +83,7 @@ export function useSpecMeshChat(url: string, opts: ChatOptions = {}) {
         setBusy(false);
       }
     },
-    [opts.drafter, opts.params, opts.onTokens],
+    [connect, opts.drafter, opts.params, opts.onTokens],
   );
 
   return { connected, busy, tokens, text: opts.decode ? opts.decode(tokens) : "", stats, error, send };

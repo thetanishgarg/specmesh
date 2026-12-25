@@ -62,6 +62,8 @@ export interface Built {
 export class TreeBuilder {
   calib = new Calibrator();
   limits: BuildLimits = { maxNodes: 32, maxDepth: 12, branching: 3, draws: 2, timeBudget: 0.15 };
+  /** The target's vocabulary size; 0 = unknown. */
+  vocabSize = 0;
   private rand = mulberry32(0x5eed);
 
   async build(context: number[], drafter: Drafter, params: SamplingParams, lam: number, cost: CostModel): Promise<Built> {
@@ -73,7 +75,12 @@ export class TreeBuilder {
     const evalAt = async (node: number): Promise<SparseDist | null> => {
       out.evals++;
       const ctx = node < 0 ? context : context.concat(tree.pathTokens(node));
-      return drafter.dist(ctx, params);
+      const q = await drafter.dist(ctx, params);
+      if (!q || !this.vocabSize || q.tokens.every((t) => t < this.vocabSize)) return q;
+      // a drafter with a larger vocabulary: condition on the tokens the target has, before
+      // any draw, so this is still the distribution drafts come from
+      const keep = q.tokens.map((_, i) => i).filter((i) => q.tokens[i] < this.vocabSize);
+      return keep.length ? new SparseDist(keep.map((i) => q.tokens[i]), keep.map((i) => q.weights[i])) : null;
     };
     const elapsed = () => (performance.now() - t0) / 1000;
     // frontier of candidate nodes (greedy) or expansions (sampled), max-heap by value
@@ -87,13 +94,15 @@ export class TreeBuilder {
       const q0 = await evalAt(-1);
       if (!q0) return this.finish(out, t0);
       this.pushChildren(q0, -1, 1, 1, push, lim.branching);
-      while (heap.length && tree.length < lim.maxNodes && elapsed() < lim.timeBudget) {
+      // the first draft is already paid for: a slow device must not throw it away
+      while (heap.length && tree.length < lim.maxNodes && (!tree.length || elapsed() < lim.timeBudget)) {
         const c = heap.shift()!;
         if (c.value < lam * cost.tVnode) break;
         const i = tree.add(c.parent, c.token, { drafter: drafter.id, pathValue: c.value });
         out.feats.push(c.feat);
         const depth = tree.nodes[i].depth;
         if (depth >= lim.maxDepth || c.value * this.calib.hi < lam * (cost.tEval + cost.tVnode)) continue;
+        if (elapsed() > lim.timeBudget) continue;
         const q = await evalAt(i);
         if (q) this.pushChildren(q, i, c.value, depth + 1, push, lim.branching);
       }
