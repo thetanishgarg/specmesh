@@ -32,6 +32,7 @@ class HFDrafter(Drafter):
         import torch
         from transformers import AutoModelForCausalLM
 
+        self.model: Any
         if isinstance(model, str):
             self.model = AutoModelForCausalLM.from_pretrained(model, dtype="auto")
         else:

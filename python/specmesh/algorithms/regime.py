@@ -296,7 +296,7 @@ def solve_hidden(
     # threshold rule with belief-based survival, lambda at its own fixed point
     surv = np.stack([survival(alpha, P, np.array([b, 1 - b]), gmax) for b in grid])  # [B, gmax+1]
     lam = 1.0
-    thr_pol = np.zeros(len(grid), dtype=np.int64)
+    thr_pol: np.ndarray = np.zeros(len(grid), dtype=np.int64)
     thr = 0.0
     for _ in range(200):
         thr_pol = np.array([int(np.max(np.nonzero(row >= lam * c)[0])) for row in surv])

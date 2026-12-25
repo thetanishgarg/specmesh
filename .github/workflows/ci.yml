@@ -126,9 +126,9 @@ jobs:
         run: |
           if [ "${{ matrix.file }}" = "deploy/docker/Dockerfile.server" ]; then
             docker run --rm --entrypoint specmesh specmesh-ci:test doctor
-            docker run -d --name s -p 8642:8642 specmesh-ci:test --backend toy --host 0.0.0.0 --auth
+            docker run -d --name specmesh-ci -p 8642:8642 specmesh-ci:test --backend toy --host 0.0.0.0 --auth
             for i in $(seq 30); do curl -sf localhost:8642/healthz && break; sleep 1; done
-            key=$(docker exec s specmesh keys create ci)
+            key=$(docker exec specmesh-ci specmesh keys create ci)
             curl -sf localhost:8642/v1/completions -H "Authorization: Bearer $key" -d '{"prompt":"ka","max_tokens":4}'
           else
             docker run --rm specmesh-ci:test --help
